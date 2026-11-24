@@ -31,14 +31,30 @@ Use `--max-instructions N` to change the default 10-million-instruction banner
 timeout. The FDT address used when building `fw_jump` must match the VM's
 configured address.
 
-The banner milestone is not a Linux boot: this FDT deliberately does not
-advertise a timer or interrupt controller, and the VM does not yet implement
-Sv39 translation or complete SBI timer/IPI services. After the banner,
-OpenSBI is not handed off to a Linux image.
+## Linux boot experiment
+
+The VM has an experimental Linux boot path with Sv39 translation, CLINT/PLIC
+models, initramfs loading, and interactive UART input. The positional image is
+the OpenSBI `fw_jump` binary; pass a Linux `Image` and CPIO initramfs as well:
+
+```sh
+cargo run --release -- /path/to/fw_jump.bin --opensbi \
+  --linux-kernel /path/to/Image \
+  --initramfs /path/to/initramfs.cpio
+```
+
+`--max-instructions N` bounds a run for smoke testing. The guest FDT supplies
+`console=ttyS0,115200 earlycon=sbi init=/init`, a 10 MHz timebase, CLINT, PLIC,
+UART interrupt information, and `mmu-type = "riscv,sv39"`. The MMU property is
+required so OpenSBI leaves the boot hart enabled in the FDT it passes to Linux.
+Linux 6.12.1 has been verified through initramfs PID 1; the sample shell in
+[`guest/init.c`](guest/init.c) supports `help`, `uname`, `echo TEXT`, and
+`exit`. `exit` reports that PID 1 cannot exit. The banner-only mode retains
+its simpler FDT and remains independently testable.
 
 ## Privileged and CSR support
 
 The VM models selected machine and supervisor CSRs, privilege checks,
-synchronous traps, `MRET`/`SRET`, `WFI`, `SFENCE.VMA`, `FENCE.I`, and the A
-extension atomic operations. This subset is sufficient for the tested OpenSBI
-banner path, but is not a complete privileged-architecture implementation.
+synchronous traps and interrupts, `MRET`/`SRET`, `WFI`, `SFENCE.VMA`,
+`FENCE.I`, Sv39, and the A extension atomic operations. This subset is not a
+complete privileged-architecture implementation.

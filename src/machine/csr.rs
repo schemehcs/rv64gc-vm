@@ -32,6 +32,7 @@ const SSTATUS_MASK: u64 =
     MSTATUS_SIE | MSTATUS_SPIE | MSTATUS_SPP | MSTATUS_SUM | MSTATUS_MXR | MSTATUS_UXL_MASK;
 const MISA: u64 = (2 << 62) | (1 << 20) | (1 << 18) | (1 << 12) | (1 << 8) | 1;
 const INTERRUPT_MASK: u64 = (1 << 1) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 9) | (1 << 11);
+const SOFTWARE_INTERRUPT_MASK: u64 = (1 << 1) | (1 << 3) | (1 << 5) | (1 << 9);
 
 #[derive(Default)]
 pub struct CsrFile {
@@ -39,6 +40,7 @@ pub struct CsrFile {
     medeleg: u64,
     mideleg: u64,
     mie: u64,
+    hardware_interrupts: u64,
     mtvec: u64,
     mcounteren: u64,
     mscratch: u64,
@@ -100,7 +102,7 @@ impl CsrFile {
             0x141 => self.sepc,
             0x142 => self.scause,
             0x143 => self.stval,
-            0x144 => self.mip & self.mideleg,
+            0x144 => (self.mip | self.hardware_interrupts) & self.mideleg,
             0x180 => self.satp,
             0x300 => self.mstatus | MSTATUS_SXL | MSTATUS_UXL,
             0x301 => MISA,
@@ -113,12 +115,13 @@ impl CsrFile {
             0x341 => self.mepc,
             0x342 => self.mcause,
             0x343 => self.mtval,
-            0x344 => self.mip,
+            0x344 => self.mip | self.hardware_interrupts,
             0x3a0 | 0x3a2 => 0,
             0x3b0..=0x3bf => 0,
             0xb00 => self.mcycle,
             0xb02 => self.minstret,
             0xc00 => self.mcycle,
+            0xc01 => self.mcycle,
             0xc02 => self.minstret,
             0xf11..=0xf13 => 0,
             0xf14 => 0,
@@ -144,7 +147,8 @@ impl CsrFile {
             0x142 => self.scause = value,
             0x143 => self.stval = value,
             0x144 => {
-                self.mip = (self.mip & !self.mideleg) | (value & self.mideleg & INTERRUPT_MASK)
+                self.mip =
+                    (self.mip & !self.mideleg) | (value & self.mideleg & SOFTWARE_INTERRUPT_MASK)
             }
             0x180 => {
                 let requested_mode = value >> 60;
@@ -169,7 +173,9 @@ impl CsrFile {
             0x341 => self.mepc = value & !0x3,
             0x342 => self.mcause = value,
             0x343 => self.mtval = value,
-            0x344 => self.mip = (self.mip & !INTERRUPT_MASK) | (value & INTERRUPT_MASK),
+            0x344 => {
+                self.mip = (self.mip & !SOFTWARE_INTERRUPT_MASK) | (value & SOFTWARE_INTERRUPT_MASK)
+            }
             0x3a0 | 0x3a2 | 0x3b0..=0x3bf => {}
             0xb00 => self.mcycle = value,
             0xb02 => self.minstret = value,
@@ -203,12 +209,43 @@ impl CsrFile {
         self.mstatus
     }
 
+    pub fn satp(&self) -> u64 {
+        self.satp
+    }
+
     pub fn set_mstatus(&mut self, value: u64) {
         self.mstatus = value;
     }
 
     pub fn tick_cycle(&mut self) {
         self.mcycle = self.mcycle.wrapping_add(1);
+    }
+
+    pub fn set_hardware_interrupts(&mut self, mask: u64, pending: u64) {
+        self.hardware_interrupts =
+            (self.hardware_interrupts & !mask) | (pending & mask & INTERRUPT_MASK);
+    }
+
+    pub fn pending_interrupt(&self, mode: Mode) -> Option<u64> {
+        let pending = self.mie & (self.mip | self.hardware_interrupts);
+        for cause in [11, 3, 7, 9, 1, 5] {
+            let bit = 1 << cause;
+            if pending & bit == 0 {
+                continue;
+            }
+            let delegated = self.mideleg & bit != 0;
+            if delegated {
+                if mode == Mode::Machine
+                    || mode == Mode::Supervisor && self.mstatus & MSTATUS_SIE == 0
+                {
+                    continue;
+                }
+            } else if mode == Mode::Machine && self.mstatus & MSTATUS_MIE == 0 {
+                continue;
+            }
+            return Some(cause);
+        }
+        None
     }
 
     pub fn cycle(&self) -> u64 {
@@ -260,6 +297,46 @@ impl CsrFile {
             (Mode::Machine, self.mtvec & !0x3)
         }
     }
+
+    pub fn take_interrupt(&mut self, from_mode: Mode, pc: u64, cause: u64) -> (Mode, u64) {
+        let delegated =
+            from_mode != Mode::Machine && cause < 64 && self.mideleg & (1 << cause) != 0;
+        if delegated {
+            let old_sie = self.mstatus & MSTATUS_SIE;
+            self.mstatus = (self.mstatus & !(MSTATUS_SIE | MSTATUS_SPIE | MSTATUS_SPP))
+                | (old_sie << 4)
+                | if from_mode == Mode::Supervisor {
+                    MSTATUS_SPP
+                } else {
+                    0
+                };
+            self.sepc = pc & !0x3;
+            self.scause = (1 << 63) | cause;
+            self.stval = 0;
+            let base = self.stvec & !0x3;
+            let vector = if self.stvec & 0x3 == 1 {
+                base.wrapping_add(cause * 4)
+            } else {
+                base
+            };
+            (Mode::Supervisor, vector)
+        } else {
+            let old_mie = self.mstatus & MSTATUS_MIE;
+            self.mstatus = (self.mstatus & !(MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_MPP))
+                | (old_mie << 4)
+                | ((from_mode as u64) << 11);
+            self.mepc = pc & !0x3;
+            self.mcause = (1 << 63) | cause;
+            self.mtval = 0;
+            let base = self.mtvec & !0x3;
+            let vector = if self.mtvec & 0x3 == 1 {
+                base.wrapping_add(cause * 4)
+            } else {
+                base
+            };
+            (Mode::Machine, vector)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +364,33 @@ mod tests {
     fn misa_reports_the_implemented_atomic_extension() {
         let csrs = CsrFile::default();
         assert_ne!(csrs.read(Mode::Machine, 0x301).unwrap() & 1, 0);
+    }
+
+    #[test]
+    fn time_csr_tracks_the_machine_cycle_counter() {
+        let mut csrs = CsrFile::default();
+        csrs.tick_cycle();
+        csrs.tick_cycle();
+
+        assert_eq!(csrs.read(Mode::Machine, 0xc01).unwrap(), 2);
+    }
+
+    #[test]
+    fn delegated_interrupts_use_vectored_supervisor_trap_state() {
+        let mut csrs = CsrFile::default();
+        csrs.write(Mode::Machine, 0x303, 1 << 5).unwrap();
+        csrs.write(Mode::Machine, 0x304, 1 << 5).unwrap();
+        csrs.write(Mode::Machine, 0x105, 0x201).unwrap();
+        csrs.write(Mode::Machine, 0x300, 1 << 1).unwrap();
+        csrs.set_hardware_interrupts(1 << 5, 1 << 5);
+
+        assert_eq!(csrs.pending_interrupt(Mode::Supervisor), Some(5));
+        assert_eq!(
+            csrs.take_interrupt(Mode::Supervisor, 0x4000, 5),
+            (Mode::Supervisor, 0x214)
+        );
+        assert_eq!(csrs.read(Mode::Supervisor, 0x142).unwrap(), (1 << 63) | 5);
+        assert_eq!(csrs.read(Mode::Supervisor, 0x141).unwrap(), 0x4000);
     }
 
     #[test]
