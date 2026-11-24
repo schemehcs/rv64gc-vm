@@ -1,38 +1,47 @@
+mod csr;
 mod instruction;
 mod memory;
+mod mode;
 mod register;
 
+use csr::CsrFile;
 use instruction::Instruction;
 use memory::Memory;
+use mode::Mode;
 use register::Register;
 
-use anyhow::{Ok, bail};
+use anyhow::Ok;
+
+#[derive(Clone, Copy)]
+enum CsrOperation {
+    Write,
+    Set,
+    Clear,
+}
 
 pub enum RetCode {
     Cont,
     Halt,
 }
 
-enum Mode {
-    User = 0,
-    Supervisor = 1,
-    Machine = 3,
-}
-
 pub struct Machine {
     mode: Mode,
+    csr: CsrFile,
     register: Register,
     memory: Memory,
     pc: usize,
+    exception_taken: bool,
 }
 
 impl Machine {
     pub fn new(memory_size: usize) -> Self {
         Self {
             mode: Mode::Machine,
+            csr: CsrFile::default(),
             register: Register::new(),
             memory: Memory::new(memory_size),
             pc: 0,
+            exception_taken: false,
         }
     }
 
@@ -156,328 +165,432 @@ impl Machine {
         dividend.checked_rem(divisor).unwrap_or(dividend)
     }
 
-    fn parse_ir(&self) -> anyhow::Result<Instruction> {
-        let word = self.memory.load_u32(self.pc)?;
-        Instruction::try_from(word)
+    fn take_exception(&mut self, cause: u64, value: u64) {
+        self.exception_taken = true;
+        let (mode, vector) = self
+            .csr
+            .take_exception(self.mode, self.pc as u64, cause, value);
+        self.mode = mode;
+        self.pc = vector as usize;
+    }
+
+    fn execute_csr(
+        &mut self,
+        instruction: &Instruction,
+        rd: usize,
+        csr: usize,
+        source: u64,
+        operation: CsrOperation,
+    ) -> anyhow::Result<RetCode> {
+        let result = match operation {
+            CsrOperation::Write => self.csr.write(self.mode, csr, source),
+            CsrOperation::Set => self.csr.set(self.mode, csr, source),
+            CsrOperation::Clear => self.csr.clear(self.mode, csr, source),
+        };
+        match result {
+            anyhow::Result::Ok(old) => {
+                self.register.write_u(rd, old);
+                self.advance_pc();
+            }
+            Err(_) => self.take_exception(2, u32::from(instruction.clone()) as u64),
+        }
+        Ok(RetCode::Cont)
     }
 
     pub fn execute_ir(&mut self, inst: &Instruction) -> anyhow::Result<RetCode> {
         use Instruction::*;
         match inst {
-            Add { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, i64::wrapping_add);
+            &Add { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, i64::wrapping_add);
                 self.advance_pc();
             }
-            Sub { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, i64::wrapping_sub);
+            &Sub { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, i64::wrapping_sub);
                 self.advance_pc();
             }
-            Xor { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, |x, y| x ^ y);
+            &Xor { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, |x, y| x ^ y);
                 self.advance_pc();
             }
-            Or { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, |x, y| x | y);
+            &Or { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, |x, y| x | y);
                 self.advance_pc();
             }
-            And { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, |x, y| x & y);
+            &And { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, |x, y| x & y);
                 self.advance_pc();
             }
-            Sll { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, |x, y| x << (y & 0x3f));
+            &Sll { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, |x, y| x << (y & 0x3f));
                 self.advance_pc();
             }
-            Srl { rd, rs1, rs2 } => {
-                self.call_ru(*rd, *rs1, *rs2, |x, y| x >> (y & 0x3f));
+            &Srl { rd, rs1, rs2 } => {
+                self.call_ru(rd, rs1, rs2, |x, y| x >> (y & 0x3f));
                 self.advance_pc();
             }
-            Sra { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, |x, y| x >> (y & 0x3f));
+            &Sra { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, |x, y| x >> (y & 0x3f));
                 self.advance_pc();
             }
-            Slt { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, |x, y| if x < y { 1 } else { 0 });
+            &Slt { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, |x, y| if x < y { 1 } else { 0 });
                 self.advance_pc();
             }
-            Sltu { rd, rs1, rs2 } => {
-                self.call_ru(*rd, *rs1, *rs2, |x, y| if x < y { 1 } else { 0 });
+            &Sltu { rd, rs1, rs2 } => {
+                self.call_ru(rd, rs1, rs2, |x, y| if x < y { 1 } else { 0 });
                 self.advance_pc();
             }
-            Mul { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, i64::wrapping_mul);
+            &Mul { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, i64::wrapping_mul);
                 self.advance_pc();
             }
-            Mulh { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, |x, y| {
-                    ((x as i128 * y as i128) >> 64) as i64
-                });
+            &Mulh { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, |x, y| ((x as i128 * y as i128) >> 64) as i64);
                 self.advance_pc();
             }
-            Mulhsu { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, |x, y| {
-                    ((x as i128 * y as i128) >> 64) as i64
-                });
+            &Mulhsu { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, |x, y| ((x as i128 * y as i128) >> 64) as i64);
                 self.advance_pc();
             }
-            Mulhu { rd, rs1, rs2 } => {
-                self.call_ru(*rd, *rs1, *rs2, |x, y| {
-                    ((x as u128 * y as u128) >> 64) as u64
-                });
+            &Mulhu { rd, rs1, rs2 } => {
+                self.call_ru(rd, rs1, rs2, |x, y| ((x as u128 * y as u128) >> 64) as u64);
                 self.advance_pc();
             }
-            Div { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, Self::div_i64);
+            &Div { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, Self::div_i64);
                 self.advance_pc();
             }
-            Divu { rd, rs1, rs2 } => {
-                self.call_ru(*rd, *rs1, *rs2, Self::div_u64);
+            &Divu { rd, rs1, rs2 } => {
+                self.call_ru(rd, rs1, rs2, Self::div_u64);
                 self.advance_pc();
             }
-            Rem { rd, rs1, rs2 } => {
-                self.call_r(*rd, *rs1, *rs2, Self::rem_i64);
+            &Rem { rd, rs1, rs2 } => {
+                self.call_r(rd, rs1, rs2, Self::rem_i64);
                 self.advance_pc();
             }
-            Remu { rd, rs1, rs2 } => {
-                self.call_ru(*rd, *rs1, *rs2, Self::rem_u64);
+            &Remu { rd, rs1, rs2 } => {
+                self.call_ru(rd, rs1, rs2, Self::rem_u64);
                 self.advance_pc();
             }
-            Addw { rd, rs1, rs2 } => {
-                self.call_rw(*rd, *rs1, *rs2, i32::wrapping_add);
+            &Addw { rd, rs1, rs2 } => {
+                self.call_rw(rd, rs1, rs2, i32::wrapping_add);
                 self.advance_pc();
             }
-            Subw { rd, rs1, rs2 } => {
-                self.call_rw(*rd, *rs1, *rs2, i32::wrapping_sub);
+            &Subw { rd, rs1, rs2 } => {
+                self.call_rw(rd, rs1, rs2, i32::wrapping_sub);
                 self.advance_pc();
             }
-            Sllw { rd, rs1, rs2 } => {
-                self.call_rw(*rd, *rs1, *rs2, |x, y| x << (y & 0x1f));
+            &Sllw { rd, rs1, rs2 } => {
+                self.call_rw(rd, rs1, rs2, |x, y| x << (y & 0x1f));
                 self.advance_pc();
             }
-            Srlw { rd, rs1, rs2 } => {
-                self.call_rwu(*rd, *rs1, *rs2, |x, y| x >> (y & 0x1f));
+            &Srlw { rd, rs1, rs2 } => {
+                self.call_rwu(rd, rs1, rs2, |x, y| x >> (y & 0x1f));
                 self.advance_pc();
             }
-            Sraw { rd, rs1, rs2 } => {
-                self.call_rw(*rd, *rs1, *rs2, |x, y| x >> (y & 0x1f));
+            &Sraw { rd, rs1, rs2 } => {
+                self.call_rw(rd, rs1, rs2, |x, y| x >> (y & 0x1f));
                 self.advance_pc();
             }
-            Mulw { rd, rs1, rs2 } => {
-                self.call_rw(*rd, *rs1, *rs2, i32::wrapping_mul);
+            &Mulw { rd, rs1, rs2 } => {
+                self.call_rw(rd, rs1, rs2, i32::wrapping_mul);
                 self.advance_pc();
             }
-            Divw { rd, rs1, rs2 } => {
-                self.call_rw(*rd, *rs1, *rs2, Self::div_i32);
+            &Divw { rd, rs1, rs2 } => {
+                self.call_rw(rd, rs1, rs2, Self::div_i32);
                 self.advance_pc();
             }
-            Divuw { rd, rs1, rs2 } => {
-                self.call_rwu(*rd, *rs1, *rs2, Self::div_u32);
+            &Divuw { rd, rs1, rs2 } => {
+                self.call_rwu(rd, rs1, rs2, Self::div_u32);
                 self.advance_pc();
             }
-            Remw { rd, rs1, rs2 } => {
-                self.call_rw(*rd, *rs1, *rs2, Self::rem_i32);
+            &Remw { rd, rs1, rs2 } => {
+                self.call_rw(rd, rs1, rs2, Self::rem_i32);
                 self.advance_pc();
             }
-            Remuw { rd, rs1, rs2 } => {
-                self.call_rwu(*rd, *rs1, *rs2, Self::rem_u32);
+            &Remuw { rd, rs1, rs2 } => {
+                self.call_rwu(rd, rs1, rs2, Self::rem_u32);
                 self.advance_pc();
             }
-            Addi { rd, rs1, imm } => {
-                self.call_i(*rd, *rs1, *imm, i64::wrapping_add);
+            &Addi { rd, rs1, imm } => {
+                self.call_i(rd, rs1, imm, i64::wrapping_add);
                 self.advance_pc();
             }
-            Xori { rd, rs1, imm } => {
-                self.call_i(*rd, *rs1, *imm, |x, y| x ^ y);
+            &Xori { rd, rs1, imm } => {
+                self.call_i(rd, rs1, imm, |x, y| x ^ y);
                 self.advance_pc();
             }
-            Ori { rd, rs1, imm } => {
-                self.call_i(*rd, *rs1, *imm, |x, y| x | y);
+            &Ori { rd, rs1, imm } => {
+                self.call_i(rd, rs1, imm, |x, y| x | y);
                 self.advance_pc();
             }
-            Andi { rd, rs1, imm } => {
-                self.call_i(*rd, *rs1, *imm, |x, y| x & y);
+            &Andi { rd, rs1, imm } => {
+                self.call_i(rd, rs1, imm, |x, y| x & y);
                 self.advance_pc();
             }
-            Slli { rd, rs1, imm } => {
-                self.call_iu(*rd, *rs1, *imm as u64, |x, y| x << (y & 0x3f));
+            &Slli { rd, rs1, imm } => {
+                self.call_iu(rd, rs1, imm as u64, |x, y| x << (y & 0x3f));
                 self.advance_pc();
             }
-            Srli { rd, rs1, imm } => {
-                self.call_iu(*rd, *rs1, *imm as u64, |x, y| x >> (y & 0x3f));
+            &Srli { rd, rs1, imm } => {
+                self.call_iu(rd, rs1, imm as u64, |x, y| x >> (y & 0x3f));
                 self.advance_pc();
             }
-            Srai { rd, rs1, imm } => {
-                self.call_i(*rd, *rs1, *imm as i64, |x, y| x >> (y & 0x3f));
+            &Srai { rd, rs1, imm } => {
+                self.call_i(rd, rs1, imm as i64, |x, y| x >> (y & 0x3f));
                 self.advance_pc();
             }
-            Slti { rd, rs1, imm } => {
-                self.call_i(*rd, *rs1, *imm, |x, y| if x < y { 1 } else { 0 });
+            &Slti { rd, rs1, imm } => {
+                self.call_i(rd, rs1, imm, |x, y| if x < y { 1 } else { 0 });
                 self.advance_pc();
             }
-            Sltiu { rd, rs1, imm } => {
-                self.call_iu(*rd, *rs1, *imm, |x, y| if x < y { 1 } else { 0 });
+            &Sltiu { rd, rs1, imm } => {
+                self.call_iu(rd, rs1, imm, |x, y| if x < y { 1 } else { 0 });
                 self.advance_pc();
             }
-            Addiw { rd, rs1, imm } => {
-                self.call_iw(*rd, *rs1, *imm, i32::wrapping_add);
+            &Addiw { rd, rs1, imm } => {
+                self.call_iw(rd, rs1, imm, i32::wrapping_add);
                 self.advance_pc();
             }
-            Slliw { rd, rs1, imm } => {
-                self.call_iw(*rd, *rs1, *imm, |x, y| x << (y & 0x1f));
+            &Slliw { rd, rs1, imm } => {
+                self.call_iw(rd, rs1, imm, |x, y| x << (y & 0x1f));
                 self.advance_pc();
             }
-            Srliw { rd, rs1, imm } => {
-                self.call_iwu(*rd, *rs1, *imm, |x, y| x >> (y & 0x1f));
+            &Srliw { rd, rs1, imm } => {
+                self.call_iwu(rd, rs1, imm, |x, y| x >> (y & 0x1f));
                 self.advance_pc();
             }
-            Sraiw { rd, rs1, imm } => {
-                self.call_iw(*rd, *rs1, *imm, |x, y| x >> (y & 0x1f));
+            &Sraiw { rd, rs1, imm } => {
+                self.call_iw(rd, rs1, imm, |x, y| x >> (y & 0x1f));
                 self.advance_pc();
             }
-            Lb { rd, rs1, imm } => {
-                let addr = self.effective_addr(*rs1, *imm);
+            &Lb { rd, rs1, imm } => {
+                let addr = self.effective_addr(rs1, imm);
                 let byte = self.memory.load_u8(addr)?;
-                self.register.write(*rd, byte as i8 as i64);
+                self.register.write(rd, byte as i8 as i64);
                 self.advance_pc();
             }
-            Lh { rd, rs1, imm } => {
-                let addr = self.effective_addr(*rs1, *imm);
+            &Lh { rd, rs1, imm } => {
+                let addr = self.effective_addr(rs1, imm);
                 let hw = self.memory.load_u16(addr)?;
-                self.register.write(*rd, hw as i16 as i64);
+                self.register.write(rd, hw as i16 as i64);
                 self.advance_pc();
             }
-            Lw { rd, rs1, imm } => {
-                let addr = self.effective_addr(*rs1, *imm);
+            &Lw { rd, rs1, imm } => {
+                let addr = self.effective_addr(rs1, imm);
                 let wd = self.memory.load_u32(addr)?;
-                self.register.write(*rd, wd as i32 as i64);
+                self.register.write(rd, wd as i32 as i64);
                 self.advance_pc();
             }
-            Ld { rd, rs1, imm } => {
-                let addr = self.effective_addr(*rs1, *imm);
+            &Ld { rd, rs1, imm } => {
+                let addr = self.effective_addr(rs1, imm);
                 let dd = self.memory.load_u64(addr)?;
-                self.register.write_u(*rd, dd);
+                self.register.write_u(rd, dd);
                 self.advance_pc();
             }
-            Lbu { rd, rs1, imm } => {
-                let addr = self.effective_addr(*rs1, *imm);
+            &Lbu { rd, rs1, imm } => {
+                let addr = self.effective_addr(rs1, imm);
                 let byte = self.memory.load_u8(addr)?;
-                self.register.write_u(*rd, byte as u64);
+                self.register.write_u(rd, byte as u64);
                 self.advance_pc();
             }
-            Lhu { rd, rs1, imm } => {
-                let addr = self.effective_addr(*rs1, *imm);
+            &Lhu { rd, rs1, imm } => {
+                let addr = self.effective_addr(rs1, imm);
                 let hw = self.memory.load_u16(addr)?;
-                self.register.write_u(*rd, hw as u64);
+                self.register.write_u(rd, hw as u64);
                 self.advance_pc();
             }
-            Lwu { rd, rs1, imm } => {
-                let addr = self.effective_addr(*rs1, *imm);
+            &Lwu { rd, rs1, imm } => {
+                let addr = self.effective_addr(rs1, imm);
                 let wd = self.memory.load_u32(addr)?;
-                self.register.write_u(*rd, wd as u64);
+                self.register.write_u(rd, wd as u64);
                 self.advance_pc();
             }
-            Sb { rs2, imm, rs1 } => {
-                let addr = self.effective_addr(*rs1, *imm);
-                let byte = self.register.read(*rs2) as u8;
+            &Sb { rs2, imm, rs1 } => {
+                let addr = self.effective_addr(rs1, imm);
+                let byte = self.register.read(rs2) as u8;
                 self.memory.store_u8(addr, byte)?;
                 self.advance_pc();
             }
-            Sh { rs2, imm, rs1 } => {
-                let addr = self.effective_addr(*rs1, *imm);
-                let val = self.register.read(*rs2) as u16;
+            &Sh { rs2, imm, rs1 } => {
+                let addr = self.effective_addr(rs1, imm);
+                let val = self.register.read(rs2) as u16;
                 self.memory.store_slice(addr, &val.to_le_bytes())?;
                 self.advance_pc();
             }
-            Sw { rs2, imm, rs1 } => {
-                let addr = self.effective_addr(*rs1, *imm);
-                let val = self.register.read(*rs2) as u32;
+            &Sw { rs2, imm, rs1 } => {
+                let addr = self.effective_addr(rs1, imm);
+                let val = self.register.read(rs2) as u32;
                 self.memory.store_slice(addr, &val.to_le_bytes())?;
                 self.advance_pc();
             }
-            Sd { rs2, imm, rs1 } => {
-                let addr = self.effective_addr(*rs1, *imm);
-                let val = self.register.read(*rs2);
+            &Sd { rs2, imm, rs1 } => {
+                let addr = self.effective_addr(rs1, imm);
+                let val = self.register.read(rs2);
                 self.memory.store_slice(addr, &val.to_le_bytes())?;
                 self.advance_pc();
             }
-            Beq { rs1, rs2, imm } => {
-                let (rs1_val, rs2_val) = self.register.read_pair(*rs1, *rs2);
+            &Beq { rs1, rs2, imm } => {
+                let (rs1_val, rs2_val) = self.register.read_pair(rs1, rs2);
                 if rs1_val == rs2_val {
-                    self.jump(*imm);
+                    self.jump(imm);
                 } else {
                     self.advance_pc();
                 }
             }
-            Bne { rs1, rs2, imm } => {
-                let (rs1_val, rs2_val) = self.register.read_pair(*rs1, *rs2);
+            &Bne { rs1, rs2, imm } => {
+                let (rs1_val, rs2_val) = self.register.read_pair(rs1, rs2);
                 if rs1_val != rs2_val {
-                    self.jump(*imm);
+                    self.jump(imm);
                 } else {
                     self.advance_pc();
                 }
             }
-            Blt { rs1, rs2, imm } => {
-                let (rs1_val, rs2_val) = self.register.read_pair(*rs1, *rs2);
+            &Blt { rs1, rs2, imm } => {
+                let (rs1_val, rs2_val) = self.register.read_pair(rs1, rs2);
                 if rs1_val < rs2_val {
-                    self.jump(*imm);
+                    self.jump(imm);
                 } else {
                     self.advance_pc();
                 }
             }
-            Bge { rs1, rs2, imm } => {
-                let (rs1_val, rs2_val) = self.register.read_pair(*rs1, *rs2);
+            &Bge { rs1, rs2, imm } => {
+                let (rs1_val, rs2_val) = self.register.read_pair(rs1, rs2);
                 if rs1_val >= rs2_val {
-                    self.jump(*imm);
+                    self.jump(imm);
                 } else {
                     self.advance_pc();
                 }
             }
-            Bltu { rs1, rs2, imm } => {
-                let (rs1_val, rs2_val) = self.register.read_pair(*rs1, *rs2);
+            &Bltu { rs1, rs2, imm } => {
+                let (rs1_val, rs2_val) = self.register.read_pair(rs1, rs2);
                 if rs1_val < rs2_val {
-                    self.jump(*imm);
+                    self.jump(imm);
                 } else {
                     self.advance_pc();
                 }
             }
-            Bgeu { rs1, rs2, imm } => {
-                let (rs1_val, rs2_val) = self.register.read_pairu(*rs1, *rs2);
+            &Bgeu { rs1, rs2, imm } => {
+                let (rs1_val, rs2_val) = self.register.read_pairu(rs1, rs2);
                 if rs1_val >= rs2_val {
-                    self.jump(*imm);
+                    self.jump(imm);
                 } else {
                     self.advance_pc();
                 }
             }
-            Jal { rd, imm } => {
+            &Jal { rd, imm } => {
                 let next_pc = (self.pc as u64).wrapping_add(4);
-                self.register.write_u(*rd, next_pc);
-                self.jump(*imm);
+                self.register.write_u(rd, next_pc);
+                self.jump(imm);
             }
-            Jalr { rd, rs1, imm } => {
-                let target = self.effective_addr(*rs1, *imm) & !1;
+            &Jalr { rd, rs1, imm } => {
+                let target = self.effective_addr(rs1, imm) & !1;
                 let next_pc = (self.pc as u64).wrapping_add(4);
-                self.register.write_u(*rd, next_pc);
+                self.register.write_u(rd, next_pc);
                 self.pc = target;
             }
-            Lui { rd, imm } => {
-                self.register.write(*rd, *imm);
+            &Lui { rd, imm } => {
+                self.register.write(rd, imm);
                 self.advance_pc();
             }
-            Auipc { rd, imm } => {
-                let target = (self.pc as u64).wrapping_add_signed(*imm);
-                self.register.write_u(*rd, target);
+            &Auipc { rd, imm } => {
+                let target = (self.pc as u64).wrapping_add_signed(imm);
+                self.register.write_u(rd, target);
                 self.advance_pc();
             }
-            Ecall => bail!("ecall not supported"),
-            Ebreak => return Ok(RetCode::Halt),
-            Fence => self.advance_pc(),
-            _ => todo!(),
+            &Ecall => {
+                let cause = match self.mode {
+                    Mode::User => 8,
+                    Mode::Supervisor => 9,
+                    Mode::Machine => 11,
+                };
+                self.take_exception(cause, 0);
+            }
+            &Ebreak => return Ok(RetCode::Halt),
+            &Fence => self.advance_pc(),
+            &Mret => {
+                if self.mode != Mode::Machine {
+                    self.take_exception(2, u32::from(inst.clone()) as u64);
+                } else {
+                    let mut status = self.csr.mstatus();
+                    let target_mode = Mode::try_from((status >> 11) & 0x3).unwrap_or(Mode::User);
+                    status = (status & !(1 << 3)) | ((status >> 4) & (1 << 3));
+                    status |= 1 << 7;
+                    status &= !(0b11 << 11);
+                    self.csr.set_mstatus(status);
+                    self.pc = self.csr.mepc() as usize;
+                    self.mode = target_mode;
+                }
+            }
+            &Sret => {
+                if self.mode == Mode::User {
+                    self.take_exception(2, u32::from(inst.clone()) as u64);
+                } else {
+                    let mut status = self.csr.mstatus();
+                    let target_mode = if status & (1 << 8) != 0 {
+                        Mode::Supervisor
+                    } else {
+                        Mode::User
+                    };
+                    status = (status & !(1 << 1)) | ((status >> 4) & (1 << 1));
+                    status |= 1 << 5;
+                    status &= !(1 << 8);
+                    self.csr.set_mstatus(status);
+                    self.pc = self.csr.sepc() as usize;
+                    self.mode = target_mode;
+                }
+            }
+            &Csrrw { rd, rs1, csr } => {
+                let source = self.register.read_u(rs1);
+                return self.execute_csr(inst, rd, csr, source, CsrOperation::Write);
+            }
+            &Csrrs { rd, rs1, csr } => {
+                let source = self.register.read_u(rs1);
+                return self.execute_csr(inst, rd, csr, source, CsrOperation::Set);
+            }
+            &Csrrc { rd, rs1, csr } => {
+                let source = self.register.read_u(rs1);
+                return self.execute_csr(inst, rd, csr, source, CsrOperation::Clear);
+            }
+            &Csrrwi { rd, imm, csr } => {
+                return self.execute_csr(inst, rd, csr, imm, CsrOperation::Write);
+            }
+            &Csrrsi { rd, imm, csr } => {
+                return self.execute_csr(inst, rd, csr, imm, CsrOperation::Set);
+            }
+            &Csrrci { rd, imm, csr } => {
+                return self.execute_csr(inst, rd, csr, imm, CsrOperation::Clear);
+            }
         }
         Ok(RetCode::Cont)
     }
 
     pub fn step(&mut self) -> anyhow::Result<RetCode> {
-        self.execute_ir(&self.parse_ir()?)
+        self.exception_taken = false;
+        let word = match self.memory.load_u32(self.pc) {
+            anyhow::Result::Ok(word) => word,
+            Err(_) => {
+                self.take_exception(1, self.pc as u64);
+                self.csr.tick_cycle();
+                return Ok(RetCode::Cont);
+            }
+        };
+        let result = match Instruction::try_from(word) {
+            anyhow::Result::Ok(instruction) => self.execute_ir(&instruction),
+            Err(_) => {
+                self.take_exception(2, word as u64);
+                Ok(RetCode::Cont)
+            }
+        };
+        if !self.exception_taken
+            && result
+                .as_ref()
+                .is_ok_and(|ret_code| matches!(ret_code, RetCode::Cont))
+        {
+            self.csr.retire_instruction();
+        }
+        self.csr.tick_cycle();
+        result
     }
 
     pub fn run(&mut self) -> anyhow::Result<()> {
@@ -507,7 +620,7 @@ impl Machine {
 
 #[cfg(test)]
 mod execute_ir_tests {
-    use super::{Instruction::*, Machine};
+    use super::{Instruction::*, Machine, Mode};
 
     #[test]
     fn store_halfword_writes_two_bytes() {
@@ -661,10 +774,51 @@ mod execute_ir_tests {
     }
 
     #[test]
-    fn instruction_fetch_out_of_bounds_returns_error() {
+    fn instruction_fetch_fault_takes_machine_trap() {
         let mut machine = Machine::new(4);
         machine.pc = 4;
-        assert!(machine.parse_ir().is_err());
+        machine.csr.write(Mode::Machine, 0x305, 0x100).unwrap();
+
+        machine.step().unwrap();
+
+        assert_eq!(machine.mode, Mode::Machine);
+        assert_eq!(machine.pc, 0x100);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x341).unwrap(), 4);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x342).unwrap(), 1);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x343).unwrap(), 4);
+    }
+
+    #[test]
+    fn illegal_instruction_takes_machine_trap() {
+        let mut machine = Machine::new(256);
+        machine.load_bin(0, &0xffff_ffff_u32.to_le_bytes()).unwrap();
+        machine.csr.write(Mode::Machine, 0x305, 0x100).unwrap();
+
+        machine.step().unwrap();
+
+        assert_eq!(machine.mode, Mode::Machine);
+        assert_eq!(machine.pc, 0x100);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x341).unwrap(), 0);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x342).unwrap(), 2);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x343).unwrap(), 0xffff_ffff);
+    }
+
+    #[test]
+    fn step_updates_cycle_and_retired_instruction_counters() {
+        let mut machine = Machine::new(16);
+        machine
+            .load_bin(0, &[0x13, 0, 0, 0, 0x73, 0, 0, 0])
+            .unwrap();
+        machine.csr.write(Mode::Machine, 0x305, 8).unwrap();
+
+        machine.step().unwrap();
+        assert_eq!(machine.csr.read(Mode::Machine, 0xc00).unwrap(), 1);
+        assert_eq!(machine.csr.read(Mode::Machine, 0xc02).unwrap(), 1);
+
+        machine.step().unwrap();
+        assert_eq!(machine.csr.read(Mode::Machine, 0xc00).unwrap(), 2);
+        assert_eq!(machine.csr.read(Mode::Machine, 0xc02).unwrap(), 1);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x342).unwrap(), 11);
     }
 
     #[test]
@@ -816,5 +970,172 @@ mod execute_ir_tests {
         let mut machine = Machine::new(4);
         machine.execute_ir(&Fence).unwrap();
         assert_eq!(machine.pc, 4);
+    }
+
+    #[test]
+    fn csr_instructions_read_write_set_and_clear() {
+        let mut machine = Machine::new(16);
+        machine.register.write_u(1, 0x30);
+        machine.register.write_u(2, 0x05);
+
+        machine
+            .execute_ir(&Csrrw {
+                rd: 3,
+                rs1: 1,
+                csr: 0x340,
+            })
+            .unwrap();
+        assert_eq!(machine.register.read_u(3), 0);
+
+        machine
+            .execute_ir(&Csrrs {
+                rd: 4,
+                rs1: 2,
+                csr: 0x340,
+            })
+            .unwrap();
+        assert_eq!(machine.register.read_u(4), 0x30);
+
+        machine
+            .execute_ir(&Csrrc {
+                rd: 5,
+                rs1: 2,
+                csr: 0x340,
+            })
+            .unwrap();
+        machine
+            .execute_ir(&Csrrci {
+                rd: 6,
+                imm: 0x04,
+                csr: 0x340,
+            })
+            .unwrap();
+        assert_eq!(machine.register.read_u(5), 0x35);
+        assert_eq!(machine.register.read_u(6), 0x30);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x340).unwrap(), 0x30);
+        assert_eq!(machine.pc, 16);
+    }
+
+    #[test]
+    fn csr_set_with_zero_source_does_not_write_read_only_csr() {
+        let mut machine = Machine::new(16);
+        machine
+            .execute_ir(&Csrrs {
+                rd: 1,
+                rs1: 0,
+                csr: 0x301,
+            })
+            .unwrap();
+        assert_eq!(
+            machine.register.read_u(1),
+            machine.csr.read(Mode::Machine, 0x301).unwrap()
+        );
+        assert_eq!(machine.pc, 4);
+    }
+
+    #[test]
+    fn csr_immediate_set_and_clear_obey_zero_source_rules() {
+        let mut machine = Machine::new(16);
+        machine
+            .execute_ir(&Csrrwi {
+                rd: 1,
+                imm: 0x15,
+                csr: 0x340,
+            })
+            .unwrap();
+        machine
+            .execute_ir(&Csrrsi {
+                rd: 2,
+                imm: 0x02,
+                csr: 0x340,
+            })
+            .unwrap();
+        machine
+            .execute_ir(&Csrrci {
+                rd: 3,
+                imm: 0,
+                csr: 0x340,
+            })
+            .unwrap();
+
+        assert_eq!(machine.register.read_u(1), 0);
+        assert_eq!(machine.register.read_u(2), 0x15);
+        assert_eq!(machine.register.read_u(3), 0x17);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x340).unwrap(), 0x17);
+        assert_eq!(machine.pc, 12);
+    }
+
+    #[test]
+    fn illegal_csr_access_takes_machine_trap() {
+        let mut machine = Machine::new(16);
+        machine.mode = Mode::User;
+        machine.csr.write(Mode::Machine, 0x305, 0x100).unwrap();
+
+        machine
+            .execute_ir(&Csrrs {
+                rd: 1,
+                rs1: 0,
+                csr: 0x300,
+            })
+            .unwrap();
+
+        assert_eq!(machine.mode, Mode::Machine);
+        assert_eq!(machine.pc, 0x100);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x341).unwrap(), 0);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x342).unwrap(), 2);
+    }
+
+    #[test]
+    fn ecall_uses_delegated_supervisor_trap_vector() {
+        let mut machine = Machine::new(16);
+        machine.mode = Mode::Supervisor;
+        machine.csr.write(Mode::Machine, 0x302, 1 << 9).unwrap();
+        machine.csr.write(Mode::Machine, 0x105, 0x100).unwrap();
+
+        machine.execute_ir(&Ecall).unwrap();
+
+        assert_eq!(machine.mode, Mode::Supervisor);
+        assert_eq!(machine.pc, 0x100);
+        assert_eq!(machine.csr.read(Mode::Supervisor, 0x141).unwrap(), 0);
+        assert_eq!(machine.csr.read(Mode::Supervisor, 0x142).unwrap(), 9);
+    }
+
+    #[test]
+    fn mret_restores_privilege_and_interrupt_state() {
+        let mut machine = Machine::new(16);
+        machine
+            .csr
+            .write(Mode::Machine, 0x300, (1 << 11) | (1 << 7))
+            .unwrap();
+        machine.csr.write(Mode::Machine, 0x341, 0x100).unwrap();
+
+        machine.execute_ir(&Mret).unwrap();
+
+        assert_eq!(machine.mode, Mode::Supervisor);
+        assert_eq!(machine.pc, 0x100);
+        let status = machine.csr.read(Mode::Machine, 0x300).unwrap();
+        assert_eq!(status & (1 << 3), 1 << 3);
+        assert_eq!(status & (1 << 7), 1 << 7);
+        assert_eq!(status & (0b11 << 11), 0);
+    }
+
+    #[test]
+    fn sret_restores_supervisor_state() {
+        let mut machine = Machine::new(16);
+        machine.mode = Mode::Supervisor;
+        machine
+            .csr
+            .write(Mode::Machine, 0x300, (1 << 8) | (1 << 5))
+            .unwrap();
+        machine.csr.write(Mode::Machine, 0x141, 0x200).unwrap();
+
+        machine.execute_ir(&Sret).unwrap();
+
+        assert_eq!(machine.mode, Mode::Supervisor);
+        assert_eq!(machine.pc, 0x200);
+        let status = machine.csr.read(Mode::Machine, 0x300).unwrap();
+        assert_eq!(status & (1 << 1), 1 << 1);
+        assert_eq!(status & (1 << 5), 1 << 5);
+        assert_eq!(status & (1 << 8), 0);
     }
 }

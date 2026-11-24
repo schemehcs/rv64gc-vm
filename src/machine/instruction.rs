@@ -365,6 +365,8 @@ pub enum Instruction {
     Ebreak,
     /// Fence memory and I/O operations
     Fence,
+    Mret,
+    Sret,
     Csrrw {
         rd: usize,
         rs1: usize,
@@ -809,6 +811,8 @@ impl TryFrom<u32> for Instruction {
                         match csr {
                             0x0 => Ok(Ecall),
                             0x1 => Ok(Ebreak),
+                            0x102 => Ok(Sret),
+                            0x302 => Ok(Mret),
                             _ => bail!("invalid environment csr:{:x}", csr),
                         }
                     }
@@ -907,6 +911,8 @@ impl fmt::Display for Instruction {
             Ecall => f.write_str("ecall"),
             Ebreak => f.write_str("ebreak"),
             Fence => f.write_str("fence"),
+            Mret => f.write_str("mret"),
+            Sret => f.write_str("sret"),
             Csrrw { rd, rs1, csr } => write!(f, "csrrw x{rd}, x{csr}, x{rs1}"),
             Csrrs { rd, rs1, csr } => write!(f, "csrrs x{rd}, x{csr}, x{rs1}"),
             Csrrc { rd, rs1, csr } => write!(f, "csrrc x{rd}, x{csr}, x{rs1}"),
@@ -1053,6 +1059,8 @@ impl From<Instruction> for u32 {
             Ecall => 0x0000_0073,
             Ebreak => 0x0010_0073,
             Fence => 0x0000_000f,
+            Mret => 0x3020_0073,
+            Sret => 0x1020_0073,
             Csrrw { rd, rs1, csr } => encode_csr(0x73, 0x1, rd, rs1, csr),
             Csrrs { rd, rs1, csr } => encode_csr(0x73, 0x2, rd, rs1, csr),
             Csrrc { rd, rs1, csr } => encode_csr(0x73, 0x3, rd, rs1, csr),
@@ -1604,6 +1612,64 @@ mod parser_tests {
     #[test]
     fn decodes_ebreak() {
         assert_round_trip(0b0000_0000_0001_00000000_00000_1110011, Ebreak);
+    }
+
+    #[test]
+    fn decodes_privileged_returns() {
+        assert_round_trip(0x3020_0073, Mret);
+        assert_round_trip(0x1020_0073, Sret);
+    }
+
+    #[test]
+    fn decodes_all_six_csr_instructions() {
+        assert_round_trip(
+            0x3001_10f3,
+            Csrrw {
+                rd: 1,
+                rs1: 2,
+                csr: 0x300,
+            },
+        );
+        assert_round_trip(
+            0x3001_20f3,
+            Csrrs {
+                rd: 1,
+                rs1: 2,
+                csr: 0x300,
+            },
+        );
+        assert_round_trip(
+            0x3001_30f3,
+            Csrrc {
+                rd: 1,
+                rs1: 2,
+                csr: 0x300,
+            },
+        );
+        assert_round_trip(
+            0x300f_d0f3,
+            Csrrwi {
+                rd: 1,
+                imm: 31,
+                csr: 0x300,
+            },
+        );
+        assert_round_trip(
+            0x300f_e0f3,
+            Csrrsi {
+                rd: 1,
+                imm: 31,
+                csr: 0x300,
+            },
+        );
+        assert_round_trip(
+            0x300f_f0f3,
+            Csrrci {
+                rd: 1,
+                imm: 31,
+                csr: 0x300,
+            },
+        );
     }
 }
 
