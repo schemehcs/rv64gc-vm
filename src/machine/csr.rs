@@ -7,13 +7,30 @@ const MSTATUS_SPIE: u64 = 1 << 5;
 const MSTATUS_MPIE: u64 = 1 << 7;
 const MSTATUS_SPP: u64 = 1 << 8;
 const MSTATUS_MPP: u64 = 0b11 << 11;
+const MSTATUS_MPRV: u64 = 1 << 17;
+const MSTATUS_SUM: u64 = 1 << 18;
+const MSTATUS_MXR: u64 = 1 << 19;
+const MSTATUS_TVM: u64 = 1 << 20;
+const MSTATUS_TW: u64 = 1 << 21;
+const MSTATUS_TSR: u64 = 1 << 22;
 const MSTATUS_UXL_MASK: u64 = 0b11 << 32;
 const MSTATUS_SXL: u64 = 0b10 << 34;
 const MSTATUS_UXL: u64 = 0b10 << 32;
-const MSTATUS_IMPLEMENTED: u64 =
-    MSTATUS_SIE | MSTATUS_MIE | MSTATUS_SPIE | MSTATUS_MPIE | MSTATUS_SPP | MSTATUS_MPP;
-const SSTATUS_MASK: u64 = MSTATUS_SIE | MSTATUS_SPIE | MSTATUS_SPP | MSTATUS_UXL_MASK;
-const MISA: u64 = (2 << 62) | (1 << 20) | (1 << 18) | (1 << 12) | (1 << 8);
+const MSTATUS_IMPLEMENTED: u64 = MSTATUS_SIE
+    | MSTATUS_MIE
+    | MSTATUS_SPIE
+    | MSTATUS_MPIE
+    | MSTATUS_SPP
+    | MSTATUS_MPP
+    | MSTATUS_MPRV
+    | MSTATUS_SUM
+    | MSTATUS_MXR
+    | MSTATUS_TVM
+    | MSTATUS_TW
+    | MSTATUS_TSR;
+const SSTATUS_MASK: u64 =
+    MSTATUS_SIE | MSTATUS_SPIE | MSTATUS_SPP | MSTATUS_SUM | MSTATUS_MXR | MSTATUS_UXL_MASK;
+const MISA: u64 = (2 << 62) | (1 << 20) | (1 << 18) | (1 << 12) | (1 << 8) | 1;
 const INTERRUPT_MASK: u64 = (1 << 1) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 9) | (1 << 11);
 
 #[derive(Default)]
@@ -97,6 +114,8 @@ impl CsrFile {
             0x342 => self.mcause,
             0x343 => self.mtval,
             0x344 => self.mip,
+            0x3a0 | 0x3a2 => 0,
+            0x3b0..=0x3bf => 0,
             0xb00 => self.mcycle,
             0xb02 => self.minstret,
             0xc00 => self.mcycle,
@@ -151,6 +170,7 @@ impl CsrFile {
             0x342 => self.mcause = value,
             0x343 => self.mtval = value,
             0x344 => self.mip = (self.mip & !INTERRUPT_MASK) | (value & INTERRUPT_MASK),
+            0x3a0 | 0x3a2 | 0x3b0..=0x3bf => {}
             0xb00 => self.mcycle = value,
             0xb02 => self.minstret = value,
             _ => bail!("CSR {csr:#05x} cannot be written"),
@@ -189,6 +209,10 @@ impl CsrFile {
 
     pub fn tick_cycle(&mut self) {
         self.mcycle = self.mcycle.wrapping_add(1);
+    }
+
+    pub fn cycle(&self) -> u64 {
+        self.mcycle
     }
 
     pub fn retire_instruction(&mut self) {
@@ -257,6 +281,12 @@ mod tests {
         assert!(csrs.write(Mode::Machine, 0x301, 0).is_err());
         assert!(csrs.read(Mode::Supervisor, 0x300).is_err());
         assert!(csrs.read(Mode::Machine, 0x7c0).is_err());
+    }
+
+    #[test]
+    fn misa_reports_the_implemented_atomic_extension() {
+        let csrs = CsrFile::default();
+        assert_ne!(csrs.read(Mode::Machine, 0x301).unwrap() & 1, 0);
     }
 
     #[test]

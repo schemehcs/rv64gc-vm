@@ -1,11 +1,14 @@
 mod csr;
+mod device;
+mod fdt;
 mod instruction;
 mod memory;
 mod mode;
 mod register;
 
 use csr::CsrFile;
-use instruction::Instruction;
+use device::{Clint, Uart};
+use instruction::{AtomicOperation, AtomicWidth, Instruction};
 use memory::Memory;
 use mode::Mode;
 use register::Register;
@@ -29,19 +32,35 @@ pub struct Machine {
     csr: CsrFile,
     register: Register,
     memory: Memory,
+    uart: Uart,
+    clint: Clint,
     pc: usize,
     exception_taken: bool,
+    reservation: Option<(usize, AtomicWidth)>,
+    halt_on_ebreak: bool,
 }
 
 impl Machine {
     pub fn new(memory_size: usize) -> Self {
+        Self::build(memory_size, 0, 0, true)
+    }
+
+    pub fn with_ram(memory_size: usize, ram_base: usize, entry_pc: usize) -> Self {
+        Self::build(memory_size, ram_base, entry_pc, false)
+    }
+
+    fn build(memory_size: usize, ram_base: usize, entry_pc: usize, halt_on_ebreak: bool) -> Self {
         Self {
             mode: Mode::Machine,
             csr: CsrFile::default(),
             register: Register::new(),
-            memory: Memory::new(memory_size),
-            pc: 0,
+            memory: Memory::new_at(ram_base, memory_size),
+            uart: Uart::default(),
+            clint: Clint::default(),
+            pc: entry_pc,
             exception_taken: false,
+            reservation: None,
+            halt_on_ebreak,
         }
     }
 
@@ -49,6 +68,218 @@ impl Machine {
         self.memory.store_slice(addr, bin)
     }
 
+    pub fn set_boot_registers(&mut self, hart_id: u64, fdt_address: u64) {
+        self.register.write_u(10, hart_id);
+        self.register.write_u(11, fdt_address);
+    }
+
+    pub fn uart_output(&self) -> &[u8] {
+        self.uart.output()
+    }
+
+    pub fn boot_fdt(ram_base: u64, ram_size: u64) -> Vec<u8> {
+        fdt::vm_dtb(ram_base, ram_size)
+    }
+
+    fn load_memory(&self, addr: usize, width: usize) -> anyhow::Result<u64> {
+        if let Some(value) = self.uart.read(addr, width) {
+            return Ok(value);
+        }
+        if let Some(value) = self.clint.read(addr, width, self.csr.cycle()) {
+            return Ok(value);
+        }
+        match width {
+            1 => Ok(self.memory.load_u8(addr)? as u64),
+            2 => Ok(self.memory.load_u16(addr)? as u64),
+            4 => Ok(self.memory.load_u32(addr)? as u64),
+            8 => self.memory.load_u64(addr),
+            _ => anyhow::bail!("unsupported memory access width: {width}"),
+        }
+    }
+
+    fn store_memory(&mut self, addr: usize, width: usize, value: u64) -> anyhow::Result<()> {
+        if self.uart.write(addr, width, value) || self.clint.write(addr, width, value) {
+            self.invalidate_reservation(addr, width);
+            return Ok(());
+        }
+        self.memory
+            .store_slice(addr, &value.to_le_bytes()[..width])?;
+        self.invalidate_reservation(addr, width);
+        Ok(())
+    }
+
+    fn invalidate_reservation(&mut self, addr: usize, width: usize) {
+        let Some((reserved_addr, reserved_width)) = self.reservation else {
+            return;
+        };
+        let reserved_size = match reserved_width {
+            AtomicWidth::Word => 4,
+            AtomicWidth::Double => 8,
+        };
+        let Some(end) = addr.checked_add(width) else {
+            self.reservation = None;
+            return;
+        };
+        let Some(reserved_end) = reserved_addr.checked_add(reserved_size) else {
+            self.reservation = None;
+            return;
+        };
+        if addr < reserved_end && reserved_addr < end {
+            self.reservation = None;
+        }
+    }
+
+    fn load_atomic(&self, addr: usize, width: AtomicWidth) -> anyhow::Result<u64> {
+        match width {
+            AtomicWidth::Word => Ok(self.memory.load_u32(addr)? as u64),
+            AtomicWidth::Double => self.memory.load_u64(addr),
+        }
+    }
+
+    fn store_atomic(&mut self, addr: usize, width: AtomicWidth, value: u64) -> anyhow::Result<()> {
+        match width {
+            AtomicWidth::Word => self
+                .memory
+                .store_slice(addr, &(value as u32).to_le_bytes())?,
+            AtomicWidth::Double => self.memory.store_slice(addr, &value.to_le_bytes())?,
+        }
+        self.invalidate_reservation(
+            addr,
+            match width {
+                AtomicWidth::Word => 4,
+                AtomicWidth::Double => 8,
+            },
+        );
+        Ok(())
+    }
+
+    fn execute_atomic(
+        &mut self,
+        op: AtomicOperation,
+        width: AtomicWidth,
+        rd: usize,
+        rs1: usize,
+        rs2: usize,
+    ) {
+        let addr = self.register.read_u(rs1) as usize;
+        let size = match width {
+            AtomicWidth::Word => 4,
+            AtomicWidth::Double => 8,
+        };
+        let is_store = !matches!(op, AtomicOperation::LoadReserved);
+        if addr & (size - 1) != 0 {
+            self.take_exception(if is_store { 6 } else { 4 }, addr as u64);
+            return;
+        }
+
+        if op == AtomicOperation::StoreConditional {
+            let success = self.reservation == Some((addr, width));
+            self.reservation = None;
+            if !success {
+                self.register.write_u(rd, 1);
+                self.advance_pc();
+                return;
+            }
+            let value = self.register.read_u(rs2);
+            if self.store_atomic(addr, width, value).is_err() {
+                self.take_exception(7, addr as u64);
+                return;
+            }
+            self.register.write_u(rd, 0);
+            self.advance_pc();
+            return;
+        }
+
+        let old = match self.load_atomic(addr, width) {
+            anyhow::Result::Ok(value) => value,
+            Err(_) => {
+                self.take_exception(5, addr as u64);
+                return;
+            }
+        };
+        if op == AtomicOperation::LoadReserved {
+            self.reservation = Some((addr, width));
+            match width {
+                AtomicWidth::Word => self.register.write_wu(rd, old as u32),
+                AtomicWidth::Double => self.register.write_u(rd, old),
+            }
+            self.advance_pc();
+            return;
+        }
+
+        let source = self.register.read_u(rs2);
+        let (old_result, new_value) = match width {
+            AtomicWidth::Word => {
+                let old = old as u32;
+                let source = source as u32;
+                let new = match op {
+                    AtomicOperation::Swap => source,
+                    AtomicOperation::Add => old.wrapping_add(source),
+                    AtomicOperation::Xor => old ^ source,
+                    AtomicOperation::And => old & source,
+                    AtomicOperation::Or => old | source,
+                    AtomicOperation::Min => {
+                        if (old as i32) < (source as i32) {
+                            old
+                        } else {
+                            source
+                        }
+                    }
+                    AtomicOperation::Max => {
+                        if (old as i32) > (source as i32) {
+                            old
+                        } else {
+                            source
+                        }
+                    }
+                    AtomicOperation::MinUnsigned => old.min(source),
+                    AtomicOperation::MaxUnsigned => old.max(source),
+                    AtomicOperation::LoadReserved | AtomicOperation::StoreConditional => {
+                        unreachable!()
+                    }
+                };
+                (old as u64, new as u64)
+            }
+            AtomicWidth::Double => {
+                let new = match op {
+                    AtomicOperation::Swap => source,
+                    AtomicOperation::Add => old.wrapping_add(source),
+                    AtomicOperation::Xor => old ^ source,
+                    AtomicOperation::And => old & source,
+                    AtomicOperation::Or => old | source,
+                    AtomicOperation::Min => {
+                        if (old as i64) < (source as i64) {
+                            old
+                        } else {
+                            source
+                        }
+                    }
+                    AtomicOperation::Max => {
+                        if (old as i64) > (source as i64) {
+                            old
+                        } else {
+                            source
+                        }
+                    }
+                    AtomicOperation::MinUnsigned => old.min(source),
+                    AtomicOperation::MaxUnsigned => old.max(source),
+                    AtomicOperation::LoadReserved | AtomicOperation::StoreConditional => {
+                        unreachable!()
+                    }
+                };
+                (old, new)
+            }
+        };
+        if self.store_atomic(addr, width, new_value).is_err() {
+            self.take_exception(7, addr as u64);
+            return;
+        }
+        match width {
+            AtomicWidth::Word => self.register.write_wu(rd, old_result as u32),
+            AtomicWidth::Double => self.register.write_u(rd, old_result),
+        }
+        self.advance_pc();
+    }
     pub fn call_r<F: Fn(i64, i64) -> i64>(&mut self, rd: usize, rs1: usize, rs2: usize, f: F) {
         let (rs1_val, rs2_val) = self.register.read_pair(rs1, rs2);
         let rd_val = f(rs1_val, rs2_val);
@@ -134,7 +365,7 @@ impl Machine {
     }
 
     fn rem_u64(dividend: u64, divisor: u64) -> u64 {
-        dividend.checked_div(divisor).unwrap_or(dividend)
+        dividend.checked_rem(divisor).unwrap_or(dividend)
     }
 
     fn div_i32(dividend: i32, divisor: i32) -> i32 {
@@ -366,69 +597,109 @@ impl Machine {
             }
             &Lb { rd, rs1, imm } => {
                 let addr = self.effective_addr(rs1, imm);
-                let byte = self.memory.load_u8(addr)?;
-                self.register.write(rd, byte as i8 as i64);
-                self.advance_pc();
+                match self.load_memory(addr, 1) {
+                    anyhow::Result::Ok(byte) => {
+                        self.register.write(rd, byte as u8 as i8 as i64);
+                        self.advance_pc();
+                    }
+                    Err(_) => self.take_exception(5, addr as u64),
+                }
             }
             &Lh { rd, rs1, imm } => {
                 let addr = self.effective_addr(rs1, imm);
-                let hw = self.memory.load_u16(addr)?;
-                self.register.write(rd, hw as i16 as i64);
-                self.advance_pc();
+                match self.load_memory(addr, 2) {
+                    anyhow::Result::Ok(hw) => {
+                        self.register.write(rd, hw as u16 as i16 as i64);
+                        self.advance_pc();
+                    }
+                    Err(_) => self.take_exception(5, addr as u64),
+                }
             }
             &Lw { rd, rs1, imm } => {
                 let addr = self.effective_addr(rs1, imm);
-                let wd = self.memory.load_u32(addr)?;
-                self.register.write(rd, wd as i32 as i64);
-                self.advance_pc();
+                match self.load_memory(addr, 4) {
+                    anyhow::Result::Ok(wd) => {
+                        self.register.write(rd, wd as u32 as i32 as i64);
+                        self.advance_pc();
+                    }
+                    Err(_) => self.take_exception(5, addr as u64),
+                }
             }
             &Ld { rd, rs1, imm } => {
                 let addr = self.effective_addr(rs1, imm);
-                let dd = self.memory.load_u64(addr)?;
-                self.register.write_u(rd, dd);
-                self.advance_pc();
+                match self.load_memory(addr, 8) {
+                    anyhow::Result::Ok(dd) => {
+                        self.register.write_u(rd, dd);
+                        self.advance_pc();
+                    }
+                    Err(_) => self.take_exception(5, addr as u64),
+                }
             }
             &Lbu { rd, rs1, imm } => {
                 let addr = self.effective_addr(rs1, imm);
-                let byte = self.memory.load_u8(addr)?;
-                self.register.write_u(rd, byte as u64);
-                self.advance_pc();
+                match self.load_memory(addr, 1) {
+                    anyhow::Result::Ok(byte) => {
+                        self.register.write_u(rd, byte as u8 as u64);
+                        self.advance_pc();
+                    }
+                    Err(_) => self.take_exception(5, addr as u64),
+                }
             }
             &Lhu { rd, rs1, imm } => {
                 let addr = self.effective_addr(rs1, imm);
-                let hw = self.memory.load_u16(addr)?;
-                self.register.write_u(rd, hw as u64);
-                self.advance_pc();
+                match self.load_memory(addr, 2) {
+                    anyhow::Result::Ok(hw) => {
+                        self.register.write_u(rd, hw as u16 as u64);
+                        self.advance_pc();
+                    }
+                    Err(_) => self.take_exception(5, addr as u64),
+                }
             }
             &Lwu { rd, rs1, imm } => {
                 let addr = self.effective_addr(rs1, imm);
-                let wd = self.memory.load_u32(addr)?;
-                self.register.write_u(rd, wd as u64);
-                self.advance_pc();
+                match self.load_memory(addr, 4) {
+                    anyhow::Result::Ok(wd) => {
+                        self.register.write_u(rd, wd as u32 as u64);
+                        self.advance_pc();
+                    }
+                    Err(_) => self.take_exception(5, addr as u64),
+                }
             }
             &Sb { rs2, imm, rs1 } => {
                 let addr = self.effective_addr(rs1, imm);
-                let byte = self.register.read(rs2) as u8;
-                self.memory.store_u8(addr, byte)?;
-                self.advance_pc();
+                let byte = self.register.read_u(rs2) as u8;
+                if self.store_memory(addr, 1, byte as u64).is_ok() {
+                    self.advance_pc();
+                } else {
+                    self.take_exception(7, addr as u64);
+                }
             }
             &Sh { rs2, imm, rs1 } => {
                 let addr = self.effective_addr(rs1, imm);
-                let val = self.register.read(rs2) as u16;
-                self.memory.store_slice(addr, &val.to_le_bytes())?;
-                self.advance_pc();
+                let val = self.register.read_u(rs2) as u16;
+                if self.store_memory(addr, 2, val as u64).is_ok() {
+                    self.advance_pc();
+                } else {
+                    self.take_exception(7, addr as u64);
+                }
             }
             &Sw { rs2, imm, rs1 } => {
                 let addr = self.effective_addr(rs1, imm);
-                let val = self.register.read(rs2) as u32;
-                self.memory.store_slice(addr, &val.to_le_bytes())?;
-                self.advance_pc();
+                let val = self.register.read_u(rs2) as u32;
+                if self.store_memory(addr, 4, val as u64).is_ok() {
+                    self.advance_pc();
+                } else {
+                    self.take_exception(7, addr as u64);
+                }
             }
             &Sd { rs2, imm, rs1 } => {
                 let addr = self.effective_addr(rs1, imm);
-                let val = self.register.read(rs2);
-                self.memory.store_slice(addr, &val.to_le_bytes())?;
-                self.advance_pc();
+                let val = self.register.read_u(rs2);
+                if self.store_memory(addr, 8, val).is_ok() {
+                    self.advance_pc();
+                } else {
+                    self.take_exception(7, addr as u64);
+                }
             }
             &Beq { rs1, rs2, imm } => {
                 let (rs1_val, rs2_val) = self.register.read_pair(rs1, rs2);
@@ -506,8 +777,16 @@ impl Machine {
                 };
                 self.take_exception(cause, 0);
             }
-            &Ebreak => return Ok(RetCode::Halt),
-            &Fence => self.advance_pc(),
+            &Ebreak if self.halt_on_ebreak => return Ok(RetCode::Halt),
+            &Ebreak => self.take_exception(3, self.pc as u64),
+            &Fence | &FenceI | &Wfi | &SfenceVma { .. } => self.advance_pc(),
+            &Atomic {
+                op,
+                width,
+                rd,
+                rs1,
+                rs2,
+            } => self.execute_atomic(op, width, rd, rs1, rs2),
             &Mret => {
                 if self.mode != Mode::Machine {
                     self.take_exception(2, u32::from(inst.clone()) as u64);
@@ -567,8 +846,8 @@ impl Machine {
 
     pub fn step(&mut self) -> anyhow::Result<RetCode> {
         self.exception_taken = false;
-        let word = match self.memory.load_u32(self.pc) {
-            anyhow::Result::Ok(word) => word,
+        let word = match self.load_memory(self.pc, 4) {
+            anyhow::Result::Ok(word) => word as u32,
             Err(_) => {
                 self.take_exception(1, self.pc as u64);
                 self.csr.tick_cycle();
@@ -601,6 +880,27 @@ impl Machine {
         }
     }
 
+    pub fn run_until_uart_output(
+        &mut self,
+        needle: &[u8],
+        max_steps: usize,
+    ) -> anyhow::Result<Option<usize>> {
+        let mut output_len = self.uart.output().len();
+        for steps in 1..=max_steps {
+            if matches!(self.step()?, RetCode::Halt) {
+                return Ok(None);
+            }
+            let output = self.uart.output();
+            if output.len() != output_len {
+                output_len = output.len();
+                if output.windows(needle.len()).any(|window| window == needle) {
+                    return Ok(Some(steps));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub fn dump_reg(&self) {
         for i in 0..32 {
             if i % 4 == 0 {
@@ -616,11 +916,25 @@ impl Machine {
     pub fn debug(&self) {
         self.dump_reg();
     }
+
+    pub fn debug_boot_state(&self) {
+        eprintln!("pc={:#x} mode={:?}", self.pc, self.mode);
+        for (name, csr) in [
+            ("mepc", 0x341),
+            ("mcause", 0x342),
+            ("mtval", 0x343),
+            ("mtvec", 0x305),
+        ] {
+            if let anyhow::Result::Ok(value) = self.csr.read(Mode::Machine, csr) {
+                eprintln!("{name}={value:#x}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod execute_ir_tests {
-    use super::{Instruction::*, Machine, Mode};
+    use super::{AtomicOperation, AtomicWidth, Instruction::*, Machine, Mode};
 
     #[test]
     fn store_halfword_writes_two_bytes() {
@@ -740,37 +1054,41 @@ mod execute_ir_tests {
     }
 
     #[test]
-    fn out_of_bounds_store_returns_error_without_advancing_pc() {
+    fn out_of_bounds_store_takes_a_store_access_fault() {
         let mut machine = Machine::new(4);
+        machine.csr.write(Mode::Machine, 0x305, 0x100).unwrap();
         machine.register.write(1, 3);
         machine.register.write(2, 0x1234);
 
-        assert!(
-            machine
-                .execute_ir(&Sh {
-                    rs2: 2,
-                    imm: 0,
-                    rs1: 1
-                })
-                .is_err()
-        );
-        assert_eq!(machine.pc, 0);
+        machine
+            .execute_ir(&Sh {
+                rs2: 2,
+                imm: 0,
+                rs1: 1,
+            })
+            .unwrap();
+
+        assert_eq!(machine.pc, 0x100);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x342).unwrap(), 7);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x343).unwrap(), 3);
     }
 
     #[test]
-    fn out_of_bounds_load_returns_error_without_advancing_pc() {
+    fn out_of_bounds_load_takes_a_load_access_fault() {
         let mut machine = Machine::new(4);
+        machine.csr.write(Mode::Machine, 0x305, 0x100).unwrap();
         machine.register.write(1, 3);
-        assert!(
-            machine
-                .execute_ir(&Lw {
-                    rd: 3,
-                    rs1: 1,
-                    imm: 0
-                })
-                .is_err()
-        );
-        assert_eq!(machine.pc, 0);
+        machine
+            .execute_ir(&Lw {
+                rd: 3,
+                rs1: 1,
+                imm: 0,
+            })
+            .unwrap();
+
+        assert_eq!(machine.pc, 0x100);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x342).unwrap(), 5);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x343).unwrap(), 3);
     }
 
     #[test]
@@ -882,6 +1200,23 @@ mod execute_ir_tests {
     }
 
     #[test]
+    fn unsigned_remainder_uses_the_remainder_not_the_quotient() {
+        let mut machine = Machine::new(16);
+        machine.register.write_u(1, u64::MAX);
+        machine.register.write_u(2, 10);
+
+        machine
+            .execute_ir(&Remu {
+                rd: 3,
+                rs1: 1,
+                rs2: 2,
+            })
+            .unwrap();
+
+        assert_eq!(machine.register.read_u(3), u64::MAX % 10);
+    }
+
+    #[test]
     fn word_division_handles_zero_and_overflow() {
         let mut machine = Machine::new(16);
         machine.register.write(1, i32::MIN as i64);
@@ -966,10 +1301,119 @@ mod execute_ir_tests {
     }
 
     #[test]
+    fn memory_uses_physical_addresses_for_a_nonzero_ram_base() {
+        let mut memory = super::Memory::new_at(0x8000_0000, 8);
+        memory.store_slice(0x8000_0004, &[0x5a]).unwrap();
+
+        assert_eq!(memory.load_u8(0x8000_0004).unwrap(), 0x5a);
+        assert!(memory.load_u8(0x7fff_ffff).is_err());
+    }
+
+    #[test]
+    fn lr_sc_and_amo_update_ram_and_respect_reservations() {
+        let mut machine = Machine::new(16);
+        machine.load_bin(8, &7_u32.to_le_bytes()).unwrap();
+        machine.register.write_u(1, 8);
+        machine.register.write_u(2, 5);
+
+        machine
+            .execute_ir(&Atomic {
+                op: AtomicOperation::LoadReserved,
+                width: AtomicWidth::Word,
+                rd: 3,
+                rs1: 1,
+                rs2: 0,
+            })
+            .unwrap();
+        machine
+            .execute_ir(&Atomic {
+                op: AtomicOperation::StoreConditional,
+                width: AtomicWidth::Word,
+                rd: 4,
+                rs1: 1,
+                rs2: 2,
+            })
+            .unwrap();
+        assert_eq!(machine.register.read_u(3), 7);
+        assert_eq!(machine.register.read_u(4), 0);
+        assert_eq!(machine.memory.load_u32(8).unwrap(), 5);
+
+        machine
+            .execute_ir(&Atomic {
+                op: AtomicOperation::LoadReserved,
+                width: AtomicWidth::Word,
+                rd: 3,
+                rs1: 1,
+                rs2: 0,
+            })
+            .unwrap();
+        machine
+            .execute_ir(&Sw {
+                rs2: 2,
+                imm: 0,
+                rs1: 1,
+            })
+            .unwrap();
+        machine
+            .execute_ir(&Atomic {
+                op: AtomicOperation::StoreConditional,
+                width: AtomicWidth::Word,
+                rd: 4,
+                rs1: 1,
+                rs2: 2,
+            })
+            .unwrap();
+        assert_eq!(machine.register.read_u(4), 1);
+    }
+
+    #[test]
+    fn open_sbi_uart_writes_are_routed_to_console_output() {
+        let mut machine = Machine::new(16);
+        machine.register.write_u(1, 0x1000_0000);
+        machine.register.write_u(2, b'B' as u64);
+
+        machine
+            .execute_ir(&Sb {
+                rs2: 2,
+                imm: 0,
+                rs1: 1,
+            })
+            .unwrap();
+
+        assert_eq!(machine.uart_output(), b"B");
+    }
+
+    #[test]
     fn fence_is_a_supported_no_op() {
         let mut machine = Machine::new(4);
         machine.execute_ir(&Fence).unwrap();
         assert_eq!(machine.pc, 4);
+    }
+
+    #[test]
+    fn fence_i_wfi_and_sfence_vma_advance_without_trapping() {
+        let mut machine = Machine::new(16);
+        machine.execute_ir(&FenceI).unwrap();
+        machine.execute_ir(&Wfi).unwrap();
+        machine.execute_ir(&SfenceVma { rs1: 1, rs2: 2 }).unwrap();
+
+        assert_eq!(machine.pc, 12);
+    }
+
+    #[test]
+    fn ebreak_traps_in_guest_boot_mode_but_remains_a_vm_halt_in_default_mode() {
+        let mut machine = Machine::with_ram(16, 0x8000_0000, 0x8000_0000);
+        machine.csr.write(Mode::Machine, 0x305, 0x100).unwrap();
+        machine.execute_ir(&Ebreak).unwrap();
+
+        assert_eq!(machine.pc, 0x100);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x341).unwrap(), 0x8000_0000);
+        assert_eq!(machine.csr.read(Mode::Machine, 0x342).unwrap(), 3);
+
+        assert!(matches!(
+            Machine::new(4).execute_ir(&Ebreak).unwrap(),
+            super::RetCode::Halt
+        ));
     }
 
     #[test]
