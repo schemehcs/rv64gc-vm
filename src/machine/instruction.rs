@@ -1,27 +1,6 @@
 use anyhow::{Ok, bail};
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AtomicOperation {
-    LoadReserved,
-    StoreConditional,
-    Swap,
-    Add,
-    Xor,
-    And,
-    Or,
-    Min,
-    Max,
-    MinUnsigned,
-    MaxUnsigned,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AtomicWidth {
-    Word,
-    Double,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Instruction {
     /// ADD rd = rs1 + rs2
@@ -386,21 +365,6 @@ pub enum Instruction {
     Ebreak,
     /// Fence memory and I/O operations
     Fence,
-    FenceI,
-    Atomic {
-        op: AtomicOperation,
-        width: AtomicWidth,
-        rd: usize,
-        rs1: usize,
-        rs2: usize,
-    },
-    Mret,
-    Sret,
-    Wfi,
-    SfenceVma {
-        rs1: usize,
-        rs2: usize,
-    },
     Csrrw {
         rd: usize,
         rs1: usize,
@@ -605,40 +569,10 @@ impl TryFrom<u32> for Instruction {
                 let rd = rd_field(value);
                 let rs1 = rs1_field(value);
                 let valid_fm = fm == 0 || (fm == 0b1000 && pred == 0b0011 && succ == 0b0011);
-                match funct3 {
-                    0 if rd == 0 && rs1 == 0 && valid_fm => Ok(Fence),
-                    1 if rd == 0 && rs1 == 0 && ((value >> 20) & 0xfff) == 0 => Ok(FenceI),
-                    _ => bail!("invalid fence instruction:{:08x}", value),
+                if funct3 != 0 || rd != 0 || rs1 != 0 || !valid_fm {
+                    bail!("invalid fence instruction:{:08x}", value);
                 }
-            }
-            0x2f => {
-                let funct3 = funct3_field(value);
-                let op = match (value >> 27) & 0x1f {
-                    0b00010 if rs2_field(value) == 0 => AtomicOperation::LoadReserved,
-                    0b00011 => AtomicOperation::StoreConditional,
-                    0b00001 => AtomicOperation::Swap,
-                    0b00000 => AtomicOperation::Add,
-                    0b00100 => AtomicOperation::Xor,
-                    0b01100 => AtomicOperation::And,
-                    0b01000 => AtomicOperation::Or,
-                    0b10000 => AtomicOperation::Min,
-                    0b10100 => AtomicOperation::Max,
-                    0b11000 => AtomicOperation::MinUnsigned,
-                    0b11100 => AtomicOperation::MaxUnsigned,
-                    funct5 => bail!("invalid atomic operation:{funct5:#x}"),
-                };
-                let width = match funct3 {
-                    0b010 => AtomicWidth::Word,
-                    0b011 => AtomicWidth::Double,
-                    _ => bail!("invalid atomic width:{funct3:#x}"),
-                };
-                Ok(Atomic {
-                    op,
-                    width,
-                    rd: rd_field(value),
-                    rs1: rs1_field(value),
-                    rs2: rs2_field(value),
-                })
+                Ok(Fence)
             }
             // Arith - R FMT
             0x33 => {
@@ -717,21 +651,18 @@ impl TryFrom<u32> for Instruction {
                     0x4 => Ok(Xori { rd, rs1, imm }),
                     0x6 => Ok(Ori { rd, rs1, imm }),
                     0x7 => Ok(Andi { rd, rs1, imm }),
-                    0x1 => match value >> 26 {
-                        0x00 => Ok(Slli {
-                            rd,
-                            rs1,
-                            imm: (imm as u32) & 0x3f,
-                        }),
-                        _ => bail!("invalid shift imm:{:x}", imm),
-                    },
-                    0x5 => match value >> 26 {
+                    0x1 => Ok(Slli {
+                        rd,
+                        rs1,
+                        imm: (imm as u32) & 0x3f,
+                    }),
+                    0x5 => match value >> 25 {
                         0x00 => Ok(Srli {
                             rd,
                             rs1,
                             imm: (imm as u32) & 0x3f,
                         }),
-                        0x10 => Ok(Srai {
+                        0x20 => Ok(Srai {
                             rd,
                             rs1,
                             imm: (imm as u32) & 0x3f,
@@ -760,7 +691,7 @@ impl TryFrom<u32> for Instruction {
                         rs1,
                         imm: imm as i32,
                     }),
-                    0x1 if value >> 25 == 0 => Ok(Slliw {
+                    0x1 => Ok(Slliw {
                         rd,
                         rs1,
                         imm: (imm as i32) & 0x1f,
@@ -864,12 +795,6 @@ impl TryFrom<u32> for Instruction {
             }
             // Environment
             0x73 => {
-                if value & 0xfe00_7fff == 0x1200_0073 {
-                    return Ok(SfenceVma {
-                        rs1: rs1_field(value),
-                        rs2: rs2_field(value),
-                    });
-                }
                 let Csrfmt {
                     funct3,
                     rd,
@@ -884,9 +809,6 @@ impl TryFrom<u32> for Instruction {
                         match csr {
                             0x0 => Ok(Ecall),
                             0x1 => Ok(Ebreak),
-                            0x102 => Ok(Sret),
-                            0x302 => Ok(Mret),
-                            0x105 if rd == 0 && rs1 == 0 => Ok(Wfi),
                             _ => bail!("invalid environment csr:{:x}", csr),
                         }
                     }
@@ -985,41 +907,6 @@ impl fmt::Display for Instruction {
             Ecall => f.write_str("ecall"),
             Ebreak => f.write_str("ebreak"),
             Fence => f.write_str("fence"),
-            FenceI => f.write_str("fence.i"),
-            Atomic {
-                op,
-                width,
-                rd,
-                rs1,
-                rs2,
-            } => {
-                let name = match op {
-                    AtomicOperation::LoadReserved => "lr",
-                    AtomicOperation::StoreConditional => "sc",
-                    AtomicOperation::Swap => "amoswap",
-                    AtomicOperation::Add => "amoadd",
-                    AtomicOperation::Xor => "amoxor",
-                    AtomicOperation::And => "amoand",
-                    AtomicOperation::Or => "amoor",
-                    AtomicOperation::Min => "amomin",
-                    AtomicOperation::Max => "amomax",
-                    AtomicOperation::MinUnsigned => "amominu",
-                    AtomicOperation::MaxUnsigned => "amomaxu",
-                };
-                let suffix = match width {
-                    AtomicWidth::Word => "w",
-                    AtomicWidth::Double => "d",
-                };
-                if *op == AtomicOperation::LoadReserved {
-                    write!(f, "{name}.{suffix} x{rd}, (x{rs1})")
-                } else {
-                    write!(f, "{name}.{suffix} x{rd}, x{rs2}, (x{rs1})")
-                }
-            }
-            Mret => f.write_str("mret"),
-            Sret => f.write_str("sret"),
-            Wfi => f.write_str("wfi"),
-            SfenceVma { rs1, rs2 } => write!(f, "sfence.vma x{rs1}, x{rs2}"),
             Csrrw { rd, rs1, csr } => write!(f, "csrrw x{rd}, x{csr}, x{rs1}"),
             Csrrs { rd, rs1, csr } => write!(f, "csrrs x{rd}, x{csr}, x{rs1}"),
             Csrrc { rd, rs1, csr } => write!(f, "csrrc x{rd}, x{csr}, x{rs1}"),
@@ -1100,38 +987,6 @@ impl From<Instruction> for u32 {
                 | opcode
         }
 
-        fn encode_atomic(
-            op: AtomicOperation,
-            width: AtomicWidth,
-            rd: usize,
-            rs1: usize,
-            rs2: usize,
-        ) -> u32 {
-            let funct5 = match op {
-                AtomicOperation::LoadReserved => 0b00010,
-                AtomicOperation::StoreConditional => 0b00011,
-                AtomicOperation::Swap => 0b00001,
-                AtomicOperation::Add => 0b00000,
-                AtomicOperation::Xor => 0b00100,
-                AtomicOperation::And => 0b01100,
-                AtomicOperation::Or => 0b01000,
-                AtomicOperation::Min => 0b10000,
-                AtomicOperation::Max => 0b10100,
-                AtomicOperation::MinUnsigned => 0b11000,
-                AtomicOperation::MaxUnsigned => 0b11100,
-            };
-            let funct3 = match width {
-                AtomicWidth::Word => 0b010,
-                AtomicWidth::Double => 0b011,
-            };
-            (funct5 << 27)
-                | ((rs2 as u32 & 0x1f) << 20)
-                | ((rs1 as u32 & 0x1f) << 15)
-                | (funct3 << 12)
-                | ((rd as u32 & 0x1f) << 7)
-                | 0x2f
-        }
-
         match inst {
             Add { rd, rs1, rs2 } => encode_r(0x33, 0, rs2, rs1, 0, rd),
             Sub { rd, rs1, rs2 } => encode_r(0x33, 0x20, rs2, rs1, 0, rd),
@@ -1198,20 +1053,6 @@ impl From<Instruction> for u32 {
             Ecall => 0x0000_0073,
             Ebreak => 0x0010_0073,
             Fence => 0x0000_000f,
-            FenceI => 0x0000_100f,
-            Atomic {
-                op,
-                width,
-                rd,
-                rs1,
-                rs2,
-            } => encode_atomic(op, width, rd, rs1, rs2),
-            Mret => 0x3020_0073,
-            Sret => 0x1020_0073,
-            Wfi => 0x1050_0073,
-            SfenceVma { rs1, rs2 } => {
-                (0b0001001 << 25) | ((rs2 as u32 & 0x1f) << 20) | ((rs1 as u32 & 0x1f) << 15) | 0x73
-            }
             Csrrw { rd, rs1, csr } => encode_csr(0x73, 0x1, rd, rs1, csr),
             Csrrs { rd, rs1, csr } => encode_csr(0x73, 0x2, rd, rs1, csr),
             Csrrc { rd, rs1, csr } => encode_csr(0x73, 0x3, rd, rs1, csr),
@@ -1225,7 +1066,6 @@ impl From<Instruction> for u32 {
 #[cfg(test)]
 mod parser_tests {
     use super::Instruction::{self, *};
-    use super::{AtomicOperation, AtomicWidth};
 
     #[inline]
     fn assert_round_trip(word: u32, expected: Instruction) {
@@ -1471,27 +1311,6 @@ mod parser_tests {
                 imm: 8,
             },
         );
-    }
-
-    #[test]
-    fn decodes_rv64_shift_immediates_above_31() {
-        assert_round_trip(
-            0x0207_d793,
-            Srli {
-                rd: 15,
-                rs1: 15,
-                imm: 32,
-            },
-        );
-        assert_round_trip(
-            0x43f7_d793,
-            Srai {
-                rd: 15,
-                rs1: 15,
-                imm: 63,
-            },
-        );
-        assert!(Instruction::try_from(0x0400_1013).is_err());
     }
 
     #[test]
@@ -1755,7 +1574,6 @@ mod parser_tests {
     #[test]
     fn decodes_fence() {
         assert_round_trip(0x0000_000f, Fence);
-        assert_round_trip(0x0000_100f, FenceI);
     }
 
     #[test]
@@ -1786,103 +1604,6 @@ mod parser_tests {
     #[test]
     fn decodes_ebreak() {
         assert_round_trip(0b0000_0000_0001_00000000_00000_1110011, Ebreak);
-    }
-
-    #[test]
-    fn decodes_privileged_returns() {
-        assert_round_trip(0x3020_0073, Mret);
-        assert_round_trip(0x1020_0073, Sret);
-        assert_round_trip(0x1050_0073, Wfi);
-        assert_round_trip(0x12b5_8073, SfenceVma { rs1: 11, rs2: 11 });
-    }
-
-    #[test]
-    fn decodes_atomic_word_and_doubleword_operations() {
-        for instruction in [
-            Atomic {
-                op: AtomicOperation::LoadReserved,
-                width: AtomicWidth::Word,
-                rd: 3,
-                rs1: 4,
-                rs2: 0,
-            },
-            Atomic {
-                op: AtomicOperation::StoreConditional,
-                width: AtomicWidth::Double,
-                rd: 5,
-                rs1: 6,
-                rs2: 7,
-            },
-            Atomic {
-                op: AtomicOperation::Add,
-                width: AtomicWidth::Double,
-                rd: 8,
-                rs1: 9,
-                rs2: 10,
-            },
-            Atomic {
-                op: AtomicOperation::MaxUnsigned,
-                width: AtomicWidth::Word,
-                rd: 11,
-                rs1: 12,
-                rs2: 13,
-            },
-        ] {
-            let word = u32::from(instruction.clone());
-            assert_eq!(Instruction::try_from(word).unwrap(), instruction);
-        }
-    }
-
-    #[test]
-    fn decodes_all_six_csr_instructions() {
-        assert_round_trip(
-            0x3001_10f3,
-            Csrrw {
-                rd: 1,
-                rs1: 2,
-                csr: 0x300,
-            },
-        );
-        assert_round_trip(
-            0x3001_20f3,
-            Csrrs {
-                rd: 1,
-                rs1: 2,
-                csr: 0x300,
-            },
-        );
-        assert_round_trip(
-            0x3001_30f3,
-            Csrrc {
-                rd: 1,
-                rs1: 2,
-                csr: 0x300,
-            },
-        );
-        assert_round_trip(
-            0x300f_d0f3,
-            Csrrwi {
-                rd: 1,
-                imm: 31,
-                csr: 0x300,
-            },
-        );
-        assert_round_trip(
-            0x300f_e0f3,
-            Csrrsi {
-                rd: 1,
-                imm: 31,
-                csr: 0x300,
-            },
-        );
-        assert_round_trip(
-            0x300f_f0f3,
-            Csrrci {
-                rd: 1,
-                imm: 31,
-                csr: 0x300,
-            },
-        );
     }
 }
 

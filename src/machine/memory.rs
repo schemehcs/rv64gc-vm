@@ -1,47 +1,63 @@
+use anyhow::bail;
 pub struct Memory {
-    base: usize,
     ram: Vec<u8>,
 }
 
 impl Memory {
-    #[cfg(test)]
     pub fn new(size: usize) -> Self {
-        Self::new_at(0, size)
+        Self { ram: vec![0; size] }
     }
 
-    pub fn new_at(base: usize, size: usize) -> Self {
-        Self {
-            base,
-            ram: vec![0; size],
+    pub fn guard_addr(&self, addr: usize) -> anyhow::Result<()> {
+        if addr >= self.ram.len() {
+            bail!("memory addr out of range:{}", addr)
         }
-    }
-
-    fn range(&self, addr: usize, len: usize) -> anyhow::Result<std::ops::Range<usize>> {
-        let start = addr
-            .checked_sub(self.base)
-            .ok_or_else(|| anyhow::anyhow!("memory addr out of range: {addr:#x}"))?;
-        let end = start.checked_add(len).ok_or_else(|| {
-            anyhow::anyhow!("memory range out of range: addr={addr:#x}, len={len}")
-        })?;
-        if end > self.ram.len() {
-            anyhow::bail!("memory addr out of range: {addr:#x}");
-        }
-        Ok(start..end)
+        Ok(())
     }
 
     pub fn slice(&self, addr: usize, len: usize) -> anyhow::Result<&[u8]> {
-        let range = self.range(addr, len)?;
-        Ok(&self.ram[range])
+        if len == 0 {
+            if addr > self.ram.len() {
+                bail!("memory addr out of range:{}", addr)
+            }
+            return Ok(&self.ram[addr..addr]);
+        }
+        let end = addr.checked_add(len).ok_or_else(|| {
+            anyhow::anyhow!("memory range out of range: addr={}, len={}", addr, len)
+        })?;
+        if end > self.ram.len() {
+            bail!("memory addr out of range:{}", addr)
+        }
+        Ok(&self.ram[addr..addr + len])
     }
 
     pub fn store_slice(&mut self, addr: usize, slice: &[u8]) -> anyhow::Result<()> {
-        let range = self.range(addr, slice.len())?;
-        self.ram[range].copy_from_slice(slice);
+        let sl_len = slice.len();
+        if sl_len == 0 {
+            if addr > self.ram.len() {
+                bail!("memory addr out of range:{}", addr)
+            }
+            return Ok(());
+        }
+        let end = addr.checked_add(sl_len).ok_or_else(|| {
+            anyhow::anyhow!("memory range out of range: addr={}, len={}", addr, sl_len)
+        })?;
+        if end > self.ram.len() {
+            bail!("memory addr out of range:{}", addr)
+        }
+        self.ram[addr..addr + sl_len].copy_from_slice(slice);
         Ok(())
     }
 
     pub fn load_u8(&self, addr: usize) -> anyhow::Result<u8> {
-        Ok(self.slice(addr, 1)?[0])
+        self.guard_addr(addr)?;
+        Ok(self.ram[addr])
+    }
+
+    pub fn store_u8(&mut self, addr: usize, byte: u8) -> anyhow::Result<()> {
+        self.guard_addr(addr)?;
+        self.ram[addr] = byte;
+        Ok(())
     }
 
     pub fn load_u16(&self, addr: usize) -> anyhow::Result<u16> {
