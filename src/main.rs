@@ -1,6 +1,5 @@
 mod machine;
 
-use anyhow::Ok;
 use clap::Parser;
 use machine::Machine;
 use std::path::PathBuf;
@@ -16,7 +15,7 @@ struct Cli {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let bin = std::fs::read(cli.path)?;
-    let mut machine = Machine::new(2 << 20);
+    let mut machine = Machine::with_memory_capacity(2 << 20);
     machine.load_bin(0, &bin)?;
     machine.run()?;
     machine.debug();

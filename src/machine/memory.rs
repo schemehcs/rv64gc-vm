@@ -1,74 +1,187 @@
-use anyhow::bail;
+use super::ir::IrWidth;
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum MemoryError {
+    #[error("load address misaligned {addr:x}")]
+    LoadAddressMisaligned { addr: u64 },
+    #[error("load access fault {addr:x}")]
+    LoadAccessFault { addr: u64 },
+    #[error("store address misaligned {addr:x}")]
+    StoreAddressMisaligned { addr: u64 },
+    #[error("store access fault {addr:x}")]
+    StoreAccessFault { addr: u64 },
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum MemWidth {
+    Byte,
+    Half,
+    Word,
+    Double,
+}
+
+impl From<&IrWidth> for MemWidth {
+    fn from(val: &IrWidth) -> Self {
+        match val {
+            IrWidth::Word => MemWidth::Word,
+            IrWidth::Double => MemWidth::Double,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Cap {
+    Byte(u8),
+    Half(u16),
+    Word(u32),
+    Double(u64),
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Alignment {
+    DataWidth,
+    Custom(u64),
+    None,
+}
+
+impl From<&Cap> for i64 {
+    fn from(val: &Cap) -> Self {
+        match val {
+            &Cap::Byte(byte) => byte as i8 as i64,
+            &Cap::Half(half) => half as i16 as i64,
+            &Cap::Word(word) => word as i32 as i64,
+            &Cap::Double(double) => double as i64,
+        }
+    }
+}
+
+impl From<&Cap> for u64 {
+    fn from(val: &Cap) -> Self {
+        match val {
+            &Cap::Byte(byte) => byte as u64,
+            &Cap::Half(half) => half as u64,
+            &Cap::Word(word) => word as u64,
+            &Cap::Double(double) => double,
+        }
+    }
+}
+
 pub struct Memory {
     ram: Vec<u8>,
 }
 
 impl Memory {
-    pub fn new(size: usize) -> Self {
-        Self { ram: vec![0; size] }
-    }
-
-    pub fn guard_addr(&self, addr: usize) -> anyhow::Result<()> {
-        if addr >= self.ram.len() {
-            bail!("memory addr out of range:{}", addr)
+    pub fn check_alignment(addr: u64, len: usize, alignment: Alignment) -> bool {
+        match alignment {
+            Alignment::DataWidth => addr % (len as u64) == 0,
+            Alignment::Custom(c_len) => addr % c_len == 0,
+            Alignment::None => true,
         }
-        Ok(())
     }
 
-    pub fn slice(&self, addr: usize, len: usize) -> anyhow::Result<&[u8]> {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            ram: vec![0; capacity],
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.ram.len()
+    }
+
+    pub fn slice(&self, addr: u64, len: usize, alignment: Alignment) -> Result<&[u8], MemoryError> {
+        if !Self::check_alignment(addr, len, alignment) {
+            return Err(MemoryError::LoadAddressMisaligned { addr });
+        }
+        let addr_us = usize::try_from(addr).map_err(|_| MemoryError::LoadAccessFault { addr })?;
         if len == 0 {
-            if addr > self.ram.len() {
-                bail!("memory addr out of range:{}", addr)
+            if addr_us > self.len() {
+                return Err(MemoryError::LoadAccessFault { addr });
             }
-            return Ok(&self.ram[addr..addr]);
+            return Ok(&self.ram[addr_us..addr_us]);
         }
-        let end = addr.checked_add(len).ok_or_else(|| {
-            anyhow::anyhow!("memory range out of range: addr={}, len={}", addr, len)
-        })?;
+        let end = addr_us
+            .checked_add(len)
+            .ok_or(MemoryError::LoadAccessFault { addr })?;
         if end > self.ram.len() {
-            bail!("memory addr out of range:{}", addr)
+            return Err(MemoryError::LoadAccessFault { addr });
         }
-        Ok(&self.ram[addr..addr + len])
+        Ok(&self.ram[addr_us..end])
     }
 
-    pub fn store_slice(&mut self, addr: usize, slice: &[u8]) -> anyhow::Result<()> {
-        let sl_len = slice.len();
-        if sl_len == 0 {
-            if addr > self.ram.len() {
-                bail!("memory addr out of range:{}", addr)
+    pub fn store_slice(
+        &mut self,
+        addr: u64,
+        slice: &[u8],
+        alignment: Alignment,
+    ) -> Result<(), MemoryError> {
+        let addr_us = usize::try_from(addr).map_err(|_| MemoryError::StoreAccessFault { addr })?;
+        let len = slice.len();
+        if len == 0 {
+            if addr_us > self.len() {
+                return Err(MemoryError::StoreAccessFault { addr });
             }
             return Ok(());
         }
-        let end = addr.checked_add(sl_len).ok_or_else(|| {
-            anyhow::anyhow!("memory range out of range: addr={}, len={}", addr, sl_len)
-        })?;
-        if end > self.ram.len() {
-            bail!("memory addr out of range:{}", addr)
+        if !Self::check_alignment(addr, len, alignment) {
+            return Err(MemoryError::StoreAddressMisaligned { addr });
         }
-        self.ram[addr..addr + sl_len].copy_from_slice(slice);
+        let end = addr_us
+            .checked_add(len)
+            .ok_or(MemoryError::StoreAccessFault { addr })?;
+        if end > self.ram.len() {
+            return Err(MemoryError::StoreAccessFault { addr });
+        }
+        self.ram[addr_us..end].copy_from_slice(slice);
         Ok(())
     }
 
-    pub fn load_u8(&self, addr: usize) -> anyhow::Result<u8> {
-        self.guard_addr(addr)?;
-        Ok(self.ram[addr])
+    pub fn load(
+        &self,
+        addr: u64,
+        width: MemWidth,
+        alignment: Alignment,
+    ) -> Result<Cap, MemoryError> {
+        let cap = match width {
+            MemWidth::Byte => Cap::Byte(self.load_u8(addr, alignment)?),
+            MemWidth::Half => Cap::Half(self.load_u16(addr, alignment)?),
+            MemWidth::Word => Cap::Word(self.load_u32(addr, alignment)?),
+            MemWidth::Double => Cap::Double(self.load_u64(addr, alignment)?),
+        };
+        Ok(cap)
     }
 
-    pub fn store_u8(&mut self, addr: usize, byte: u8) -> anyhow::Result<()> {
-        self.guard_addr(addr)?;
-        self.ram[addr] = byte;
-        Ok(())
+    pub fn store(&mut self, addr: u64, cap: &Cap, alignment: Alignment) -> Result<(), MemoryError> {
+        match cap {
+            Cap::Byte(byte) => self.store_slice(addr, &byte.to_le_bytes(), alignment),
+            Cap::Half(half) => self.store_slice(addr, &half.to_le_bytes(), alignment),
+            Cap::Word(word) => self.store_slice(addr, &word.to_le_bytes(), alignment),
+            Cap::Double(double) => self.store_slice(addr, &double.to_le_bytes(), alignment),
+        }
     }
 
-    pub fn load_u16(&self, addr: usize) -> anyhow::Result<u16> {
-        Ok(u16::from_le_bytes(self.slice(addr, 2)?.try_into()?))
+    pub fn load_u8(&self, addr: u64, alignment: Alignment) -> Result<u8, MemoryError> {
+        let sl = self.slice(addr, 1, alignment)?;
+        Ok(u8::from_le_bytes(sl.try_into().unwrap()))
     }
 
-    pub fn load_u32(&self, addr: usize) -> anyhow::Result<u32> {
-        Ok(u32::from_le_bytes(self.slice(addr, 4)?.try_into()?))
+    pub fn load_u16(&self, addr: u64, alignment: Alignment) -> Result<u16, MemoryError> {
+        Ok(u16::from_le_bytes(
+            self.slice(addr, 2, alignment)?.try_into().unwrap(),
+        ))
     }
 
-    pub fn load_u64(&self, addr: usize) -> anyhow::Result<u64> {
-        Ok(u64::from_le_bytes(self.slice(addr, 8)?.try_into()?))
+    pub fn load_u32(&self, addr: u64, alignment: Alignment) -> Result<u32, MemoryError> {
+        Ok(u32::from_le_bytes(
+            self.slice(addr, 4, alignment)?.try_into().unwrap(),
+        ))
+    }
+
+    pub fn load_u64(&self, addr: u64, alignment: Alignment) -> Result<u64, MemoryError> {
+        Ok(u64::from_le_bytes(
+            self.slice(addr, 8, alignment)?.try_into().unwrap(),
+        ))
     }
 }
