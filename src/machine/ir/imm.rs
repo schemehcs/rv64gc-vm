@@ -51,11 +51,6 @@ impl From<&Imm> for u64 {
     }
 }
 
-fn sext_u64(val: u64, width: u8) -> i64 {
-    let dist = 64 - width;
-    ((val << dist) as i64) >> dist
-}
-
 impl From<&Imm> for i32 {
     fn from(val: &Imm) -> Self {
         let dist = 32 - val.width;

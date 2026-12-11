@@ -21,4 +21,8 @@ pub enum ExecutionCond {
     StoreAccessFault { addr: u64 },
     #[error("environment call")]
     EnvironmentCall,
+    #[error("csr error")]
+    CsrError,
+    #[error("fp error")]
+    FpError,
 }

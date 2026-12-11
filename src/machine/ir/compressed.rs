@@ -139,16 +139,6 @@ impl CompressedIr {
     fn r_6_2(val: u16) -> u8 {
         ((val >> 2) & 0x1f) as u8
     }
-
-    fn sext(val: u16, width: u8) -> i64 {
-        let dist = 16 - width;
-        ((val << dist) as i16 as i64) >> dist
-    }
-
-    fn sext_u64(val: u64, width: u8) -> i64 {
-        let dist = 64 - width;
-        ((val << dist) as i64) >> dist
-    }
 }
 
 struct CsFmt {

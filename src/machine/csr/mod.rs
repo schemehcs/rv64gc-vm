@@ -1,8 +1,10 @@
+mod fcsr;
 mod mstatus;
 
 use super::mode::Mode;
 use thiserror::Error;
 
+use fcsr::Fcsr;
 use mstatus::Mstatus;
 
 #[derive(Debug, Error)]
@@ -29,6 +31,7 @@ const READ_ONLY: u16 = 0b11 << 10;
 
 #[derive(Default)]
 pub struct CsrFile {
+    fcsr: Fcsr,
     mstatus: Mstatus,
     mtvec: u64,
     mepc: u64,
@@ -65,6 +68,24 @@ impl CsrFile {
 
     fn read_unchecked(&self, csr: u16) -> Result<u64, CsrError> {
         let val = match csr {
+            0x001 => {
+                if !self.is_fp_enabled() {
+                    return Err(CsrError::UnknownCsr);
+                }
+                self.fcsr.read_fflags()
+            }
+            0x002 => {
+                if !self.is_fp_enabled() {
+                    return Err(CsrError::UnknownCsr);
+                }
+                self.fcsr.read_frm()
+            }
+            0x003 => {
+                if !self.is_fp_enabled() {
+                    return Err(CsrError::UnknownCsr);
+                }
+                self.fcsr.read_fcsr()
+            }
             0x300 => self.mstatus.read_mstatus(),
             0x301 => MISA,
             0x305 => self.mtvec,
@@ -90,6 +111,27 @@ impl CsrFile {
 
     fn write_unchecked(&mut self, csr: u16, val: u64) -> Result<(), CsrError> {
         match csr {
+            0x001 => {
+                if !self.is_fp_enabled() {
+                    return Err(CsrError::UnknownCsr);
+                }
+                self.fcsr.write_fflags(val);
+                self.set_fp_dirty();
+            }
+            0x002 => {
+                if !self.is_fp_enabled() {
+                    return Err(CsrError::UnknownCsr);
+                }
+                self.fcsr.write_frm(val);
+                self.set_fp_dirty();
+            }
+            0x003 => {
+                if !self.is_fp_enabled() {
+                    return Err(CsrError::UnknownCsr);
+                }
+                self.fcsr.write_fcsr(val);
+                self.set_fp_dirty();
+            }
             0x300 => self.mstatus.write_mstatus(val),
             0x301 => (),
             0x305 => self.mtvec = val,
@@ -120,5 +162,24 @@ impl CsrFile {
             CsrOp::Set => self.set(mode, csr, val),
             CsrOp::Clear => self.clear(mode, csr, val),
         }
+    }
+
+    pub fn is_fp_enabled(&self) -> bool {
+        self.mstatus.is_fp_enabled()
+    }
+
+    pub fn set_fp_dirty(&mut self) {
+        self.mstatus.set_fp_dirty();
+    }
+
+    pub fn read_frm(&self) -> u64 {
+        self.fcsr.read_frm()
+    }
+
+    pub fn accrue_fflags(&mut self, flags: u8) {
+        let old_fflags = self.fcsr.read_fflags();
+        let new_flags = old_fflags | (flags as u64);
+        self.fcsr.write_fflags(new_flags);
+        self.set_fp_dirty();
     }
 }

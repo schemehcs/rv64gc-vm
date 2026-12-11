@@ -194,6 +194,11 @@ pub enum FpIr {
     },
 }
 
+impl FpIr {
+    pub const SINGLE_BIT_MASK: u64 = 0xffff_ffff_0000_0000;
+    pub const QUIET_NAN: u32 = 0x7fc0_0000;
+}
+
 impl TryFrom<u32> for FpIr {
     type Error = FpError;
     fn try_from(val: u32) -> Result<Self, Self::Error> {

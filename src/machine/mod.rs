@@ -2,6 +2,7 @@ mod arith;
 mod csr;
 mod error;
 mod exception;
+mod fp_register;
 mod ir;
 mod memory;
 mod mode;
@@ -10,12 +11,17 @@ mod register;
 use arith::{Cmp, ShrType};
 use csr::{CsrError, CsrFile, CsrOp};
 use error::ExecutionCond;
+use fp_register::FpRegisterFile;
 use ir::{Imm, Ir, IrCode, IrError, IrWidth, Sign, Var};
 use memory::{Alignment, Cap, MemWidth, Memory, MemoryError};
 use mode::Mode;
 use register::RegisterFile;
+use softfloat_pure::{FPU, Float, RoundingMode, float32_t, float64_t};
 
-use crate::machine::ir::regular::{AmoOp, AtomIr, FpIr};
+use crate::machine::ir::regular::{
+    AmoOp, AtomIr, FpArithOp, FpCmpOp, FpCvtType, FpFusedOp, FpIr, FpMovType, FpRoundingMode,
+    FpSgnjOp, FpWidth,
+};
 
 impl Sign {
     pub fn is_signed(&self) -> bool {
@@ -26,6 +32,8 @@ impl Sign {
 pub struct Machine {
     mode: Mode,
     register: RegisterFile,
+    fp_register: FpRegisterFile,
+    fpu: FPU,
     csr: CsrFile,
     memory: Memory,
     reservation: Option<(u64, IrWidth)>,
@@ -37,6 +45,8 @@ impl Machine {
         Self {
             mode: Mode::default(),
             register: RegisterFile::default(),
+            fp_register: FpRegisterFile::default(),
+            fpu: FPU::new(softfloat_pure::TininessMode::Before),
             csr: CsrFile::default(),
             memory: Memory::with_capacity(memory_capacity),
             reservation: None,
@@ -44,9 +54,9 @@ impl Machine {
         }
     }
 
-    pub fn run(&mut self) -> anyhow::Result<()> {
+    pub fn run(&mut self) {
         loop {
-            self.pc = self.step()?;
+            self.pc = self.step().unwrap();
         }
     }
 
@@ -69,7 +79,7 @@ impl Machine {
     fn step(&mut self) -> Result<u64, ExecutionCond> {
         let ir_code = self.load_ir_code(self.pc)?;
         let ir = Self::parse_ir_code(&ir_code)?;
-        self.execute_ir(&ir, &ir_code)
+        self.execute_ir(&ir)
     }
 
     #[inline]
@@ -423,6 +433,17 @@ impl Machine {
         }
     }
 
+    fn load_val(
+        &mut self,
+        mem_width: MemWidth,
+        addr: u64,
+        alignment: Alignment,
+    ) -> Result<Cap, ExecutionCond> {
+        self.memory
+            .load(addr, mem_width, alignment)
+            .map_err(Self::map_memory_error)
+    }
+
     fn load(
         &mut self,
         mem_width: MemWidth,
@@ -431,10 +452,7 @@ impl Machine {
         addr: u64,
         alignment: Alignment,
     ) -> Result<(), ExecutionCond> {
-        let cap = self
-            .memory
-            .load(addr, mem_width, alignment)
-            .map_err(Self::map_memory_error)?;
+        let cap = self.load_val(mem_width, addr, alignment)?;
         if sign.is_signed() {
             self.register.write(rd, i64::from(&cap));
         } else {
@@ -456,6 +474,17 @@ impl Machine {
         Ok(())
     }
 
+    fn store_val(
+        &mut self,
+        addr: u64,
+        cap: &Cap,
+        alignment: Alignment,
+    ) -> Result<(), ExecutionCond> {
+        self.memory
+            .store(addr, &cap, alignment)
+            .map_err(Self::map_memory_error)
+    }
+
     fn store(
         &mut self,
         mem_width: MemWidth,
@@ -471,9 +500,7 @@ impl Machine {
             MemWidth::Word => Cap::Word(raw as u32),
             MemWidth::Double => Cap::Double(raw),
         };
-        self.memory
-            .store(addr, &cap, alignment)
-            .map_err(Self::map_memory_error)
+        self.store_val(addr, &cap, alignment)
     }
 
     fn store_conditional(
@@ -604,25 +631,633 @@ impl Machine {
 
     fn execute_atom_ir(&mut self, atom_ir: &AtomIr) -> Result<(), ExecutionCond> {
         match atom_ir {
-            &AtomIr::Lr { width, rd, rs1, .. } => {
-                self.load_reserved(width, rd, rs1)
-            },
-            &AtomIr::Sc { width, rd, rs1, rs2, .. } => {
-                self.store_conditional(width, rd, rs2, rs1)
-            },
-            &AtomIr::Amo { op, width, sign, rd, rs1, rs2, .. } => {
-                self.amo(op, width, sign, rd, rs1, rs2)
-            }
-        }
-    }
-    
-    fn execute_fp_ir(&mut self, fp_ir: &FpIr) -> Result<(), ExecutionCond> {
-        match fp_ir {
-            _ => todo!()
+            &AtomIr::Lr { width, rd, rs1, .. } => self.load_reserved(width, rd, rs1),
+            &AtomIr::Sc {
+                width,
+                rd,
+                rs1,
+                rs2,
+                ..
+            } => self.store_conditional(width, rd, rs2, rs1),
+            &AtomIr::Amo {
+                op,
+                width,
+                sign,
+                rd,
+                rs1,
+                rs2,
+                ..
+            } => self.amo(op, width, sign, rd, rs1, rs2),
         }
     }
 
-    fn execute_ir(&mut self, ir: &ir::Ir, ir_code: &IrCode) -> Result<u64, ExecutionCond> {
+    fn fp_write(&mut self, rd: u8, rd_val: float64_t) {
+        self.fp_register.write(rd, rd_val);
+        self.csr.set_fp_dirty();
+    }
+
+    fn fp_write_bits(&mut self, rd: u8, rd_val: u64) {
+        self.fp_register.write_bits(rd, rd_val);
+        self.csr.set_fp_dirty();
+    }
+
+    fn fp_write_single(&mut self, rd: u8, rd_val: float32_t) {
+        self.fp_register.write_single(rd, rd_val);
+        self.csr.set_fp_dirty();
+    }
+
+    fn fp_write_single_bits(&mut self, rd: u8, rd_val: u32) {
+        self.fp_register.write_single_bits(rd, rd_val);
+        self.csr.set_fp_dirty();
+    }
+
+    fn fp_load(&mut self, width: FpWidth, rd: u8, addr: u64) -> Result<(), ExecutionCond> {
+        match width {
+            FpWidth::Single => {
+                let cap = self.load_val(MemWidth::Word, addr, Alignment::None)?;
+                let single_bits = u32::from(&cap);
+                self.fp_write_single_bits(rd, single_bits);
+            }
+            FpWidth::Double => {
+                let cap = self.load_val(MemWidth::Double, addr, Alignment::None)?;
+                let double_bits = u64::from(&cap);
+                self.fp_write_bits(rd, double_bits);
+            }
+        };
+        Ok(())
+    }
+
+    fn fp_store(&mut self, width: FpWidth, rs2: u8, addr: u64) -> Result<(), ExecutionCond> {
+        match width {
+            FpWidth::Single => {
+                let sbits = self.fp_register.read_bits(rs2) as u32;
+                let cap = Cap::Word(sbits);
+                self.store_val(addr, &cap, Alignment::None)
+            }
+            FpWidth::Double => {
+                let bits = self.fp_register.read_bits(rs2);
+                let cap = Cap::Double(bits);
+                self.store_val(addr, &cap, Alignment::None)
+            }
+        }
+    }
+
+    fn get_rounding_mode(&self, mut rm: FpRoundingMode) -> Result<RoundingMode, ExecutionCond> {
+        if rm == FpRoundingMode::Dyn {
+            let frm_rm = self.csr.read_frm();
+            if frm_rm >= 5 {
+                return Err(ExecutionCond::FpError);
+            }
+            rm = FpRoundingMode::try_from(frm_rm as u8).unwrap();
+        }
+        let mode = match rm {
+            FpRoundingMode::Rdn => RoundingMode::RdnTowardNegative,
+            FpRoundingMode::Rup => RoundingMode::RupTowardPositive,
+            FpRoundingMode::Rne => RoundingMode::RneTiesToEven,
+            FpRoundingMode::Rmm => RoundingMode::RmmTiesToAway,
+            FpRoundingMode::Rtz => RoundingMode::RtzTowardZero,
+            _ => unreachable!("dyn has been handled ahead"),
+        };
+        Ok(mode)
+    }
+
+    fn fp_fused(
+        &mut self,
+        op: FpFusedOp,
+        width: FpWidth,
+        rd: u8,
+        rs1: u8,
+        rs2: u8,
+        rs3: u8,
+        rm: FpRoundingMode,
+    ) -> Result<(), ExecutionCond> {
+        let rounding_mode = self.get_rounding_mode(rm)?;
+        self.fpu.flags.reset();
+        match width {
+            FpWidth::Single => {
+                let rs1_val = self.fp_register.read_single(rs1);
+                let rs2_val = self.fp_register.read_single(rs2);
+                let rs3_val = self.fp_register.read_single(rs3);
+                let rd_val = match op {
+                    FpFusedOp::MulAdd => self.fpu.mul_add(rs1_val, rs2_val, rs3_val, rounding_mode),
+                    FpFusedOp::NegMulAdd => {
+                        self.fpu
+                            .mul_add(rs1_val.neg(), rs2_val, rs3_val.neg(), rounding_mode)
+                    }
+                    FpFusedOp::MulSub => {
+                        self.fpu
+                            .mul_add(rs1_val, rs2_val, rs3_val.neg(), rounding_mode)
+                    }
+                    FpFusedOp::NegMulSub => {
+                        self.fpu
+                            .mul_add(rs1_val.neg(), rs2_val, rs3_val, rounding_mode)
+                    }
+                };
+                self.fp_write_single(rd, rd_val);
+            }
+            FpWidth::Double => {
+                let rs1_val = self.fp_register.read(rs1);
+                let rs2_val = self.fp_register.read(rs2);
+                let rs3_val = self.fp_register.read(rs3);
+                let rd_val = match op {
+                    FpFusedOp::MulAdd => self.fpu.mul_add(rs1_val, rs2_val, rs3_val, rounding_mode),
+                    FpFusedOp::NegMulAdd => {
+                        self.fpu
+                            .mul_add(rs1_val.neg(), rs2_val, rs3_val.neg(), rounding_mode)
+                    }
+                    FpFusedOp::MulSub => {
+                        self.fpu
+                            .mul_add(rs1_val, rs2_val, rs3_val.neg(), rounding_mode)
+                    }
+                    FpFusedOp::NegMulSub => {
+                        self.fpu
+                            .mul_add(rs1_val.neg(), rs2_val, rs3_val, rounding_mode)
+                    }
+                };
+                self.fp_write(rd, rd_val);
+            }
+        };
+        self.csr.accrue_fflags(self.fpu.flags.to_bits());
+        Ok(())
+    }
+
+    fn fp_arith(
+        &mut self,
+        op: FpArithOp,
+        width: FpWidth,
+        rd: u8,
+        rs1: u8,
+        rs2: u8,
+        rm: FpRoundingMode,
+    ) -> Result<(), ExecutionCond> {
+        let rounding_mode = self.get_rounding_mode(rm)?;
+        self.fpu.flags.reset();
+        match width {
+            FpWidth::Single => {
+                let rs1_val = self.fp_register.read_single(rs1);
+                let rd_val = match op {
+                    FpArithOp::Add => {
+                        let rs2_val = self.fp_register.read_single(rs2);
+                        self.fpu.add(rs1_val, rs2_val, rounding_mode)
+                    }
+                    FpArithOp::Sub => {
+                        let rs2_val = self.fp_register.read_single(rs2);
+                        self.fpu.sub(rs1_val, rs2_val, rounding_mode)
+                    }
+                    FpArithOp::Mul => {
+                        let rs2_val = self.fp_register.read_single(rs2);
+                        self.fpu.mul(rs1_val, rs2_val, rounding_mode)
+                    }
+                    FpArithOp::Div => {
+                        let rs2_val = self.fp_register.read_single(rs2);
+                        self.fpu.div(rs1_val, rs2_val, rounding_mode)
+                    }
+                    FpArithOp::Sqrt => self.fpu.sqrt(rs1_val, rounding_mode),
+                };
+                self.fp_write_single(rd, rd_val);
+            }
+            FpWidth::Double => {
+                let rs1_val = self.fp_register.read(rs1);
+                let rd_val = match op {
+                    FpArithOp::Add => {
+                        let rs2_val = self.fp_register.read(rs2);
+                        self.fpu.add(rs1_val, rs2_val, rounding_mode)
+                    }
+                    FpArithOp::Sub => {
+                        let rs2_val = self.fp_register.read(rs2);
+                        self.fpu.sub(rs1_val, rs2_val, rounding_mode)
+                    }
+                    FpArithOp::Mul => {
+                        let rs2_val = self.fp_register.read(rs2);
+                        self.fpu.mul(rs1_val, rs2_val, rounding_mode)
+                    }
+                    FpArithOp::Div => {
+                        let rs2_val = self.fp_register.read(rs2);
+                        self.fpu.div(rs1_val, rs2_val, rounding_mode)
+                    }
+                    FpArithOp::Sqrt => self.fpu.sqrt(rs1_val, rounding_mode),
+                };
+                self.fp_write(rd, rd_val);
+            }
+        }
+        self.csr.accrue_fflags(self.fpu.flags.to_bits());
+        Ok(())
+    }
+
+    fn fp_sgnj(
+        &mut self,
+        op: FpSgnjOp,
+        width: FpWidth,
+        rd: u8,
+        rs1: u8,
+        rs2: u8,
+    ) -> Result<(), ExecutionCond> {
+        match width {
+            FpWidth::Single => {
+                let mut rs1_val = self.fp_register.read_single(rs1);
+                let rs2_val = self.fp_register.read_single(rs2);
+                let sign = match op {
+                    FpSgnjOp::Copy => rs2_val.sign(),
+                    FpSgnjOp::Neg => !rs2_val.sign(),
+                    FpSgnjOp::Xor => rs1_val.sign() ^ rs2_val.sign(),
+                };
+                rs1_val.set_sign(sign);
+                self.fp_write_single(rd, rs1_val);
+            }
+            FpWidth::Double => {
+                let mut rs1_val = self.fp_register.read(rs1);
+                let rs2_val = self.fp_register.read(rs2);
+                let sign = match op {
+                    FpSgnjOp::Copy => rs2_val.sign(),
+                    FpSgnjOp::Neg => !rs2_val.sign(),
+                    FpSgnjOp::Xor => rs1_val.sign() ^ rs2_val.sign(),
+                };
+                rs1_val.set_sign(sign);
+                self.fp_write(rd, rs1_val);
+            }
+        };
+        Ok(())
+    }
+
+    fn fp_min(&mut self, width: FpWidth, rd: u8, rs1: u8, rs2: u8) -> Result<(), ExecutionCond> {
+        self.fpu.flags.reset();
+        match width {
+            FpWidth::Single => {
+                let rs1_val = self.fp_register.read_single(rs1);
+                let rs2_val = self.fp_register.read_single(rs2);
+                let rd_val = self.fpu.min(rs1_val, rs2_val);
+                self.fp_write_single(rd, rd_val);
+            }
+            FpWidth::Double => {
+                let rs1_val = self.fp_register.read(rs1);
+                let rs2_val = self.fp_register.read(rs2);
+                let rd_val = self.fpu.min(rs1_val, rs2_val);
+                self.fp_write(rd, rd_val);
+            }
+        }
+        self.csr.accrue_fflags(self.fpu.flags.to_bits());
+        Ok(())
+    }
+
+    fn fp_max(&mut self, width: FpWidth, rd: u8, rs1: u8, rs2: u8) -> Result<(), ExecutionCond> {
+        self.fpu.flags.reset();
+        match width {
+            FpWidth::Single => {
+                let rs1_val = self.fp_register.read_single(rs1);
+                let rs2_val = self.fp_register.read_single(rs2);
+                let rd_val = self.fpu.max(rs1_val, rs2_val);
+                self.fp_write_single(rd, rd_val);
+            }
+            FpWidth::Double => {
+                let rs1_val = self.fp_register.read(rs1);
+                let rs2_val = self.fp_register.read(rs2);
+                let rd_val = self.fpu.max(rs1_val, rs2_val);
+                self.fp_write(rd, rd_val);
+            }
+        }
+        self.csr.accrue_fflags(self.fpu.flags.to_bits());
+        Ok(())
+    }
+
+    fn fp_cmp(
+        &mut self,
+        op: FpCmpOp,
+        rd: u8,
+        width: FpWidth,
+        rs1: u8,
+        rs2: u8,
+    ) -> Result<(), ExecutionCond> {
+        self.fpu.flags.reset();
+        match width {
+            FpWidth::Single => {
+                let rs1_val = self.fp_register.read_single(rs1);
+                let rs2_val = self.fp_register.read_single(rs2);
+                let cmp_res = match op {
+                    FpCmpOp::Eq => self.fpu.eq(rs1_val, rs2_val),
+                    FpCmpOp::Le => self.fpu.le(rs1_val, rs2_val),
+                    FpCmpOp::Lt => self.fpu.lt(rs1_val, rs2_val),
+                };
+                self.register.write(rd, if cmp_res { 1 } else { 0 });
+            }
+            FpWidth::Double => {
+                let rs1_val = self.fp_register.read(rs1);
+                let rs2_val = self.fp_register.read(rs2);
+                let cmp_res = match op {
+                    FpCmpOp::Eq => self.fpu.eq(rs1_val, rs2_val),
+                    FpCmpOp::Le => self.fpu.le(rs1_val, rs2_val),
+                    FpCmpOp::Lt => self.fpu.lt(rs1_val, rs2_val),
+                };
+                self.register.write(rd, if cmp_res { 1 } else { 0 });
+            }
+        }
+        self.csr.accrue_fflags(self.fpu.flags.to_bits());
+        Ok(())
+    }
+
+    fn fp_cvt(
+        &mut self,
+        typ: FpCvtType,
+        rd: u8,
+        rs1: u8,
+        rm: FpRoundingMode,
+    ) -> Result<(), ExecutionCond> {
+        let rounding_mode = self.get_rounding_mode(rm)?;
+        self.fpu.flags.reset();
+        match typ {
+            FpCvtType::FpToFp { fp_width } => match fp_width {
+                FpWidth::Single => {
+                    let rs1_val = self.fp_register.read(rs1);
+                    let rd_val = self.fpu.to_f32(rs1_val, rounding_mode);
+                    self.fp_write_single(rd, rd_val);
+                }
+                FpWidth::Double => {
+                    let rs1_val = self.fp_register.read_single(rs1);
+                    let rd_val = self.fpu.to_f64(rs1_val, rounding_mode);
+                    self.fp_write(rd, rd_val);
+                }
+            },
+            FpCvtType::FpToInt {
+                ir_width,
+                sign,
+                fp_width,
+            } => match fp_width {
+                FpWidth::Single => {
+                    let rs1_val = self.fp_register.read_single(rs1);
+                    match ir_width {
+                        IrWidth::Word => match sign {
+                            Sign::Signed => {
+                                let rd_val = self.fpu.to_i32(rs1_val, rounding_mode, true);
+                                self.register.write_word(rd, rd_val);
+                            }
+                            Sign::Unsigned => {
+                                let rd_val = self.fpu.to_u32(rs1_val, rounding_mode, true);
+                                self.register.write_word(rd, rd_val as i32);
+                            }
+                        },
+                        IrWidth::Double => match sign {
+                            Sign::Signed => {
+                                let rd_val = self.fpu.to_i64(rs1_val, rounding_mode, true);
+                                self.register.write(rd, rd_val);
+                            }
+                            Sign::Unsigned => {
+                                let rd_val = self.fpu.to_u64(rs1_val, rounding_mode, true);
+                                self.register.write_unsigned(rd, rd_val);
+                            }
+                        },
+                    }
+                }
+                FpWidth::Double => {
+                    let rs1_val = self.fp_register.read(rs1);
+                    match ir_width {
+                        IrWidth::Word => match sign {
+                            Sign::Signed => {
+                                let rd_val = self.fpu.to_i32(rs1_val, rounding_mode, true);
+                                self.register.write_word(rd, rd_val);
+                            }
+                            Sign::Unsigned => {
+                                let rd_val = self.fpu.to_u32(rs1_val, rounding_mode, true);
+                                self.register.write_word(rd, rd_val as i32);
+                            }
+                        },
+                        IrWidth::Double => match sign {
+                            Sign::Signed => {
+                                let rd_val = self.fpu.to_i64(rs1_val, rounding_mode, true);
+                                self.register.write(rd, rd_val);
+                            }
+                            Sign::Unsigned => {
+                                let rd_val = self.fpu.to_u64(rs1_val, rounding_mode, true);
+                                self.register.write_unsigned(rd, rd_val);
+                            }
+                        },
+                    }
+                }
+            },
+            FpCvtType::IntToFp {
+                fp_width,
+                ir_width,
+                sign,
+            } => match ir_width {
+                IrWidth::Word => match sign {
+                    Sign::Signed => {
+                        let rs1_val = self.register.read_word(rs1);
+                        match fp_width {
+                            FpWidth::Single => {
+                                let rd_val = self.fpu.f32_from_i32(rs1_val, rounding_mode);
+                                self.fp_write_single(rd, rd_val);
+                            }
+                            FpWidth::Double => {
+                                let rd_val = self.fpu.f64_from_i32(rs1_val);
+                                self.fp_write(rd, rd_val);
+                            }
+                        }
+                    }
+                    Sign::Unsigned => {
+                        let rs1_val = self.register.read_word_unsigned(rs1);
+                        match fp_width {
+                            FpWidth::Single => {
+                                let rd_val = self.fpu.f32_from_u32(rs1_val, rounding_mode);
+                                self.fp_write_single(rd, rd_val);
+                            }
+                            FpWidth::Double => {
+                                let rd_val = self.fpu.f64_from_u32(rs1_val);
+                                self.fp_write(rd, rd_val);
+                            }
+                        }
+                    }
+                },
+                IrWidth::Double => match sign {
+                    Sign::Signed => {
+                        let rs1_val = self.register.read(rs1);
+                        match fp_width {
+                            FpWidth::Single => {
+                                let rd_val = self.fpu.f32_from_i64(rs1_val, rounding_mode);
+                                self.fp_write_single(rd, rd_val);
+                            }
+                            FpWidth::Double => {
+                                let rd_val = self.fpu.f64_from_i64(rs1_val, rounding_mode);
+                                self.fp_write(rd, rd_val);
+                            }
+                        }
+                    }
+                    Sign::Unsigned => {
+                        let rs1_val = self.register.read_unsigned(rs1);
+                        match fp_width {
+                            FpWidth::Single => {
+                                let rd_val = self.fpu.f32_from_u64(rs1_val, rounding_mode);
+                                self.fp_write_single(rd, rd_val);
+                            }
+                            FpWidth::Double => {
+                                let rd_val = self.fpu.f64_from_u64(rs1_val, rounding_mode);
+                                self.fp_write(rd, rd_val);
+                            }
+                        }
+                    }
+                },
+            },
+        };
+        self.csr.accrue_fflags(self.fpu.flags.to_bits());
+        Ok(())
+    }
+
+    fn fp_mov(
+        &mut self,
+        typ: FpMovType,
+        width: FpWidth,
+        rd: u8,
+        rs1: u8,
+    ) -> Result<(), ExecutionCond> {
+        match typ {
+            FpMovType::FpToInt => match width {
+                FpWidth::Single => {
+                    let rd_val = self.fp_register.read_bits(rs1) as u32;
+                    self.register.write_word(rd, rd_val as i32);
+                }
+                FpWidth::Double => {
+                    let rd_val = self.fp_register.read_bits(rs1);
+                    self.register.write_unsigned(rd, rd_val);
+                }
+            },
+            FpMovType::IntToFp => match width {
+                FpWidth::Single => {
+                    let rd_val = self.register.read_word_unsigned(rs1);
+                    self.fp_write_single_bits(rd, rd_val);
+                }
+                FpWidth::Double => {
+                    let rd_val = self.register.read_unsigned(rs1);
+                    self.fp_write_bits(rd, rd_val);
+                }
+            },
+        };
+        Ok(())
+    }
+
+    fn fp_class(&mut self, rd: u8, width: FpWidth, rs1: u8) -> Result<(), ExecutionCond> {
+        let rd_val: u32 = match width {
+            FpWidth::Single => {
+                let val = self.fp_register.read_single(rs1);
+                if val.is_negative_infinity() {
+                    0x1
+                } else if val.is_negative_normal() {
+                    0x2
+                } else if val.is_negative_subnormal() {
+                    0x4
+                } else if val.is_negative_zero() {
+                    0x8
+                } else if val.is_positive_zero() {
+                    0x10
+                } else if val.is_positive_subnormal() {
+                    0x20
+                } else if val.is_positive_normal() {
+                    0x40
+                } else if val.is_positive_infinity() {
+                    0x80
+                } else if val.is_signaling_nan() {
+                    0x100
+                } else {
+                    // qNaN
+                    0x200
+                }
+            }
+            FpWidth::Double => {
+                let val = self.fp_register.read(rs1);
+                if val.is_negative_infinity() {
+                    0x1
+                } else if val.is_negative_normal() {
+                    0x2
+                } else if val.is_negative_subnormal() {
+                    0x4
+                } else if val.is_negative_zero() {
+                    0x8
+                } else if val.is_positive_zero() {
+                    0x10
+                } else if val.is_positive_subnormal() {
+                    0x20
+                } else if val.is_positive_normal() {
+                    0x40
+                } else if val.is_positive_infinity() {
+                    0x80
+                } else if val.is_signaling_nan() {
+                    0x100
+                } else {
+                    // qNaN
+                    0x200
+                }
+            }
+        };
+        self.register.write_word_unsigned(rd, rd_val);
+        Ok(())
+    }
+
+    fn execute_fp_ir(&mut self, fp_ir: &FpIr) -> Result<(), ExecutionCond> {
+        use FpIr::*;
+        match fp_ir {
+            &Load {
+                width,
+                rd,
+                imm,
+                rs1,
+            } => self.fp_load(width, rd, self.effective_addr(&imm, rs1)),
+            &Store {
+                width,
+                rs2,
+                imm,
+                rs1,
+            } => self.fp_store(width, rs2, self.effective_addr(&imm, rs1)),
+            &Fused {
+                op,
+                width,
+                rd,
+                rs1,
+                rs2,
+                rs3,
+                rm,
+            } => self.fp_fused(op, width, rd, rs1, rs2, rs3, rm),
+            &Arith {
+                op,
+                width,
+                rd,
+                rs1,
+                rs2,
+                rm,
+            } => self.fp_arith(op, width, rd, rs1, rs2, rm),
+            &SgnJ {
+                op,
+                width,
+                rd,
+                rs1,
+                rs2,
+            } => self.fp_sgnj(op, width, rd, rs1, rs2),
+            &Min {
+                width,
+                rd,
+                rs1,
+                rs2,
+            } => self.fp_min(width, rd, rs1, rs2),
+            &Max {
+                width,
+                rd,
+                rs1,
+                rs2,
+            } => self.fp_max(width, rd, rs1, rs2),
+            &Cmp {
+                op,
+                rd,
+                width,
+                rs1,
+                rs2,
+            } => self.fp_cmp(op, rd, width, rs1, rs2),
+            &Cvt { typ, rd, rs1, rm } => self.fp_cvt(typ, rd, rs1, rm),
+            &Mov {
+                typ,
+                width,
+                rd,
+                rs1,
+            } => self.fp_mov(typ, width, rd, rs1),
+            &Class { rd, width, rs1 } => self.fp_class(rd, width, rs1),
+        }
+    }
+
+    fn execute_ir(&mut self, ir: &ir::Ir) -> Result<u64, ExecutionCond> {
         match ir {
             Ir::Regular(regular_ir) => {
                 use ir::RegularIr::*;
@@ -725,15 +1360,18 @@ impl Machine {
                     &Mret => unimplemented!(),
                     &Fence => (),
                     &Csr { op, rd, var, csr } => {
-                        let old_val = self.csr(op, csr, var).map_err(|_| {
-                            ExecutionCond::IllegalInstruction {
-                                ir_code: ir_code.clone(),
-                            }
-                        })?;
+                        let old_val = self
+                            .csr(op, csr, var)
+                            .map_err(|_| ExecutionCond::CsrError)?;
                         self.register.write_unsigned(rd, old_val);
                     }
                     Atom(atom_ir) => self.execute_atom_ir(atom_ir)?,
-                    Fp(fp_ir) => self.execute_fp_ir(fp_ir)?,
+                    Fp(fp_ir) => {
+                        if !self.csr.is_fp_enabled() {
+                            return Err(ExecutionCond::FpError);
+                        }
+                        self.execute_fp_ir(fp_ir)?;
+                    }
                 };
                 Ok(self.next_pc(regular_ir.len()))
             }
@@ -743,10 +1381,34 @@ impl Machine {
                     &Addi4spn { rd, imm } => {
                         self.add(IrWidth::Double, Sign::Unsigned, rd, 2, Var::Imm(imm))
                     }
-                    &Fld { rd, imm, rs1 } => unimplemented!(),
-                    &Fldsp { rd, imm } => unimplemented!(),
-                    &Fsd { rs2, imm, rs1 } => unimplemented!(),
-                    &Fsdsp { rs2, imm } => unimplemented!(),
+                    &Fld { rd, imm, rs1 } => {
+                        if !self.csr.is_fp_enabled() {
+                            return Err(ExecutionCond::FpError);
+                        }
+                        let addr = self.effective_addr(&imm, rs1 + 8);
+                        self.fp_load(FpWidth::Double, rd + 8, addr)?;
+                    }
+                    &Fldsp { rd, imm } => {
+                        if !self.csr.is_fp_enabled() {
+                            return Err(ExecutionCond::FpError);
+                        }
+                        let addr = self.effective_addr(&imm, 2);
+                        self.fp_load(FpWidth::Double, rd, addr)?;
+                    }
+                    &Fsd { rs2, imm, rs1 } => {
+                        if !self.csr.is_fp_enabled() {
+                            return Err(ExecutionCond::FpError);
+                        }
+                        let addr = self.effective_addr(&imm, rs1 + 8);
+                        self.fp_store(FpWidth::Double, rs2 + 8, addr)?;
+                    }
+                    &Fsdsp { rs2, imm } => {
+                        if !self.csr.is_fp_enabled() {
+                            return Err(ExecutionCond::FpError);
+                        }
+                        let addr = self.effective_addr(&imm, 2);
+                        self.fp_store(FpWidth::Double, rs2, addr)?;
+                    }
                     &Load {
                         width,
                         rd,

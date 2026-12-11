@@ -1,5 +1,5 @@
-use thiserror::Error;
 use crate::machine::ir::{IrWidth, Sign};
+use thiserror::Error;
 
 use super::fmt;
 
@@ -164,7 +164,7 @@ impl TryFrom<u32> for AtomIr {
                     },
                     _ => return Err(AtomError::IllegalInstruction(val)),
                 }
-            },
+            }
             _ => return Err(AtomError::IllegalInstruction(val)),
         };
         Ok(ir)

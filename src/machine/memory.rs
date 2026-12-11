@@ -46,6 +46,17 @@ pub enum Alignment {
     None,
 }
 
+impl From<&Cap> for u32 {
+    fn from(val: &Cap) -> Self {
+        match val {
+            &Cap::Byte(byte) => byte as u32,
+            &Cap::Half(half) => half as u32,
+            &Cap::Word(word) => word,
+            &Cap::Double(double) => double as u32,
+        }
+    }
+}
+
 impl From<&Cap> for i64 {
     fn from(val: &Cap) -> Self {
         match val {

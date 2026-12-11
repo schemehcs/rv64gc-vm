@@ -1,5 +1,5 @@
-mod fmt;
 mod atom;
+mod fmt;
 mod fp;
 
 use super::{Imm, IrCode, IrError, IrWidth, Sign, Var};
@@ -8,8 +8,11 @@ use crate::machine::arith::ShrType;
 use crate::machine::csr::CsrOp;
 use crate::machine::memory::MemWidth;
 
-pub use fp::FpIr;
-pub use atom::{AtomIr, AmoOp};
+pub use fp::{
+    FpArithOp, FpCmpOp, FpCvtType, FpFusedOp, FpIr, FpMovType, FpRoundingMode, FpSgnjOp, FpWidth,
+};
+
+pub use atom::{AmoOp, AtomIr};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegularIr {
@@ -168,7 +171,7 @@ impl TryFrom<u32> for RegularIr {
 
     fn try_from(val: u32) -> Result<Self, Self::Error> {
         use RegularIr::*;
-        let opcode = val & 0x7f;
+        let opcode = fmt::op_code(val);
         let ir = match opcode {
             // Fence - I FMT
             0x0f => {
@@ -743,11 +746,13 @@ impl TryFrom<u32> for RegularIr {
             }
             // A extension
             0x2f => {
-                let atom_ir = AtomIr::try_from(val).map_err(|_| IrError::InvalidIrCode(IrCode::Regular(val)))?;
+                let atom_ir = AtomIr::try_from(val)
+                    .map_err(|_| IrError::InvalidIrCode(IrCode::Regular(val)))?;
                 Atom(atom_ir)
-            },
+            }
             0x07 | 0x27 | 0x43 | 0x47 | 0x4b | 0x4f | 0x53 => {
-                let fp_ir = FpIr::try_from(val).map_err(|_| IrError::InvalidIrCode(IrCode::Regular(val)))?;
+                let fp_ir = FpIr::try_from(val)
+                    .map_err(|_| IrError::InvalidIrCode(IrCode::Regular(val)))?;
                 Fp(fp_ir)
             }
             _ => return Err(IrError::InvalidIrCode(IrCode::Regular(val))),
