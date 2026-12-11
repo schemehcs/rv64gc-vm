@@ -124,7 +124,7 @@ impl Mstatus {
     }
 
     pub fn is_fp_enabled(&self) -> bool {
-        self.0 & FS == FS_OFF
+        self.0 & FS != FS_OFF
     }
 
     pub fn set_fp_dirty(&mut self) {
