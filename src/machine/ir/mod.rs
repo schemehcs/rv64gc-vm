@@ -27,6 +27,15 @@ pub enum IrWidth {
     Double,
 }
 
+impl IrWidth {
+    pub fn len(&self) -> usize {
+        match self {
+            IrWidth::Word => 4,
+            IrWidth::Double => 8,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IrCode {
     Compressed(u16),

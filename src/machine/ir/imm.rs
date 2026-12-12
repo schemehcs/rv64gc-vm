@@ -11,22 +11,29 @@ impl Imm {
         Imm { imm: 0, width: 32 }
     }
 
+    pub fn resize(&self, width: u8) -> Self {
+        Self::from_u32(self.imm, width)
+    }
+
     pub fn from_u32(imm: u32, width: u8) -> Self {
-        Imm { imm, width }
+        assert!(
+            width <= 32,
+            "imm exceeds 32 bits, which must be a coding bug of this emulator"
+        );
+        let val = if width == 32 {
+            imm
+        } else {
+            imm & ((1 << width) - 1)
+        };
+        Imm { imm: val, width }
     }
 
     pub fn from_u16(imm: u16, width: u8) -> Self {
-        Imm {
-            imm: imm as u32,
-            width,
-        }
+        Self::from_u32(imm as u32, width)
     }
 
     pub fn from_u8(imm: u8, width: u8) -> Self {
-        Imm {
-            imm: imm as u32,
-            width,
-        }
+        Self::from_u32(imm as u32, width)
     }
 }
 

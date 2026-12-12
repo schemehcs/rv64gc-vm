@@ -7,6 +7,8 @@ use super::fmt;
 pub enum AtomError {
     #[error("illegal instruction {0:x}")]
     IllegalInstruction(u32),
+    #[error("illegal width {0:x}")]
+    IllegalWidth(u8),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]
@@ -61,7 +63,8 @@ impl TryFrom<u32> for AtomIr {
                     rs2,
                     aqrl,
                 } = val.into();
-                let width = fmt::Afmt::funct3_to_width(funct3);
+                let width = fmt::Afmt::funct3_to_width(funct3)
+                    .map_err(|_| AtomError::IllegalInstruction(val))?;
                 match funct5 {
                     0x0 => Amo {
                         op: AmoOp::Add,

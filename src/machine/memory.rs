@@ -86,7 +86,13 @@ pub struct Memory {
 impl Memory {
     pub fn check_alignment(addr: u64, len: usize, alignment: Alignment) -> bool {
         match alignment {
-            Alignment::DataWidth => addr % (len as u64) == 0,
+            Alignment::DataWidth => {
+                if len == 0 {
+                    true
+                } else {
+                    addr % (len as u64) == 0
+                }
+            }
             Alignment::Custom(c_len) => addr % c_len == 0,
             Alignment::None => true,
         }

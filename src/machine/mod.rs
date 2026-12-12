@@ -325,7 +325,7 @@ impl Machine {
                 let rs1_val = self.register.read_unsigned(rs1);
                 let var_val = match var {
                     Var::Reg(reg) => self.register.read_unsigned(reg),
-                    Var::Imm(imm) => u64::from(&imm),
+                    Var::Imm(imm) => i64::from(&imm) as u64,
                 };
                 let rd_val = if rs1_val < var_val { 1 } else { 0 };
                 self.register.write_unsigned(rd, rd_val);
@@ -511,12 +511,16 @@ impl Machine {
         rs1: u8,
     ) -> Result<(), ExecutionCond> {
         let addr = self.register.read_unsigned(rs1);
+        let len = width.len();
+        if !Memory::check_alignment(addr, len, Alignment::DataWidth) {
+            return Err(ExecutionCond::StoreAddressMisaligned { addr });
+        }
         if !self.check_reservation(addr, width) {
             self.clear_reservation();
             self.register.write_unsigned(rd, 1);
         } else {
             self.clear_reservation();
-            self.store(MemWidth::from(&width), rs2, addr, Alignment::DataWidth)?;
+            self.store(MemWidth::from(&width), rs2, addr, Alignment::None)?; // alignment already checked
             self.register.write(rd, 0);
         }
         Ok(())
@@ -1358,7 +1362,7 @@ impl Machine {
                     &Ebreak => return Err(ExecutionCond::Breakpoint),
                     &Sret => unimplemented!(),
                     &Mret => unimplemented!(),
-                    &Fence => (),
+                    &Fence | &FenceI => (),
                     &Csr { op, rd, var, csr } => {
                         let old_val = self
                             .csr(op, csr, var)

@@ -150,6 +150,7 @@ pub enum RegularIr {
     Mret,
     /// Fence memory and I/O operations
     Fence,
+    FenceI,
     Csr {
         op: CsrOp,
         rd: u8,
@@ -176,16 +177,31 @@ impl TryFrom<u32> for RegularIr {
             // Fence - I FMT
             0x0f => {
                 let funct3 = fmt::funct3_field(val);
-                let fm = val >> 28;
-                let pred = (val >> 24) & 0xf;
-                let succ = (val >> 20) & 0xf;
-                let rd = fmt::rd_field(val);
-                let rs1 = fmt::rs1_field(val);
-                let valid_fm = fm == 0 || (fm == 0b1000 && pred == 0b0011 && succ == 0b0011);
-                if funct3 != 0 || rd != 0 || rs1 != 0 || !valid_fm {
-                    return Err(IrError::InvalidIrCode(IrCode::Regular(val)));
+                match funct3 {
+                    0x0 => {
+                        let fm = val >> 28;
+                        let pred = (val >> 24) & 0xf;
+                        let succ = (val >> 20) & 0xf;
+                        let rs1 = fmt::rs1_field(val);
+                        let rd = fmt::rd_field(val);
+                        let valid_fm =
+                            fm == 0 || (fm == 0b1000 && pred == 0b0011 && succ == 0b0011);
+                        if rd != 0 || rs1 != 0 || !valid_fm {
+                            return Err(IrError::InvalidIrCode(IrCode::Regular(val)));
+                        }
+                        Fence
+                    }
+                    0x1 => {
+                        let imm = val >> 20;
+                        let rs1 = fmt::rs1_field(val);
+                        let rd = fmt::rd_field(val);
+                        if imm != 0 || rs1 != 0 || rd != 0 {
+                            return Err(IrError::InvalidIrCode(IrCode::Regular(val)));
+                        }
+                        FenceI
+                    }
+                    _ => return Err(IrError::InvalidIrCode(IrCode::Regular(val))),
                 }
-                Fence
             }
             // Arith - R FMT
             0x33 => {
@@ -415,27 +431,39 @@ impl TryFrom<u32> for RegularIr {
                         rs1,
                         var: Var::Imm(imm),
                     },
-                    0x1 => Shl {
-                        width: IrWidth::Double,
-                        rd,
-                        rs1,
-                        var: Var::Imm(imm),
-                    },
-                    0x5 => match val >> 25 {
-                        0x00 => Shr {
-                            typ: ShrType::Logical,
+                    0x1 => {
+                        if u32::from(&imm) >= 64 {
+                            return Err(IrError::InvalidIrCode(IrCode::Regular(val)));
+                        }
+                        let shamt = imm.resize(6);
+                        Shl {
                             width: IrWidth::Double,
                             rd,
                             rs1,
-                            var: Var::Imm(imm),
-                        },
-                        0x20 => Shr {
-                            typ: ShrType::Arith,
-                            width: IrWidth::Double,
-                            rd,
-                            rs1,
-                            var: Var::Imm(imm),
-                        },
+                            var: Var::Imm(shamt),
+                        }
+                    }
+                    0x5 => match val >> 26 {
+                        0x00 => {
+                            let shamt = imm.resize(6);
+                            Shr {
+                                typ: ShrType::Logical,
+                                width: IrWidth::Double,
+                                rd,
+                                rs1,
+                                var: Var::Imm(shamt),
+                            }
+                        }
+                        0x10 => {
+                            let shamt = imm.resize(6);
+                            Shr {
+                                typ: ShrType::Arith,
+                                width: IrWidth::Double,
+                                rd,
+                                rs1,
+                                var: Var::Imm(shamt),
+                            }
+                        }
                         _ => return Err(IrError::InvalidIrCode(IrCode::Regular(val))),
                     },
                     0x2 => Slt {
@@ -467,27 +495,39 @@ impl TryFrom<u32> for RegularIr {
                         rs1,
                         var: Var::Imm(imm),
                     },
-                    0x1 => Shl {
-                        width: IrWidth::Word,
-                        rd,
-                        rs1,
-                        var: Var::Imm(imm),
-                    },
+                    0x1 => {
+                        if u32::from(&imm) >= 32 {
+                            return Err(IrError::InvalidIrCode(IrCode::Regular(val)));
+                        }
+                        let shamt = imm.resize(5);
+                        Shl {
+                            width: IrWidth::Word,
+                            rd,
+                            rs1,
+                            var: Var::Imm(shamt),
+                        }
+                    }
                     0x5 => match val >> 25 {
-                        0x00 => Shr {
-                            typ: ShrType::Logical,
-                            width: IrWidth::Word,
-                            rd,
-                            rs1,
-                            var: Var::Imm(imm),
-                        },
-                        0x20 => Shr {
-                            typ: ShrType::Arith,
-                            width: IrWidth::Word,
-                            rd,
-                            rs1,
-                            var: Var::Imm(imm),
-                        },
+                        0x00 => {
+                            let shamt = imm.resize(5);
+                            Shr {
+                                typ: ShrType::Logical,
+                                width: IrWidth::Word,
+                                rd,
+                                rs1,
+                                var: Var::Imm(shamt),
+                            }
+                        }
+                        0x20 => {
+                            let shamt = imm.resize(5);
+                            Shr {
+                                typ: ShrType::Arith,
+                                width: IrWidth::Word,
+                                rd,
+                                rs1,
+                                var: Var::Imm(shamt),
+                            }
+                        }
                         _ => return Err(IrError::InvalidIrCode(IrCode::Regular(val))),
                     },
                     _ => return Err(IrError::InvalidIrCode(IrCode::Regular(val))),

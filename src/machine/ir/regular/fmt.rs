@@ -1,3 +1,5 @@
+use crate::machine::ir::regular::atom::AtomError;
+
 use super::{Imm, IrWidth};
 
 const OP_CODE: u32 = 0x7f;
@@ -34,7 +36,7 @@ pub fn fmt_field(val: u32) -> u8 {
 
 /// 14:12
 pub fn rm_field(val: u32) -> u8 {
-    ((val >> 12) * 0x7) as u8
+    ((val >> 12) & 0x7) as u8
 }
 
 /// 14:12
@@ -134,11 +136,11 @@ pub struct Afmt {
 }
 
 impl Afmt {
-    pub fn funct3_to_width(funct3: u8) -> IrWidth {
+    pub fn funct3_to_width(funct3: u8) -> Result<IrWidth, AtomError> {
         match funct3 {
-            0x2 => IrWidth::Word,
-            0x3 => IrWidth::Double,
-            _ => unreachable!(),
+            0x2 => Ok(IrWidth::Word),
+            0x3 => Ok(IrWidth::Double),
+            _ => Err(AtomError::IllegalWidth(funct3)),
         }
     }
 }
