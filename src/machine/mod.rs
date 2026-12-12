@@ -46,7 +46,7 @@ impl Machine {
             mode: Mode::default(),
             register: RegisterFile::default(),
             fp_register: FpRegisterFile::default(),
-            fpu: FPU::new(softfloat_pure::TininessMode::Before),
+            fpu: FPU::default(),
             csr: CsrFile::default(),
             memory: Memory::with_capacity(memory_capacity),
             reservation: None,
@@ -889,12 +889,18 @@ impl Machine {
             FpWidth::Single => {
                 let rs1_val = self.fp_register.read_single(rs1);
                 let rs2_val = self.fp_register.read_single(rs2);
+                if rs1_val.is_signaling_nan() || rs2_val.is_signaling_nan() {
+                    self.csr.set_fflags_nv();
+                }
                 let rd_val = self.fpu.min(rs1_val, rs2_val);
                 self.fp_write_single(rd, rd_val);
             }
             FpWidth::Double => {
                 let rs1_val = self.fp_register.read(rs1);
                 let rs2_val = self.fp_register.read(rs2);
+                if rs1_val.is_signaling_nan() || rs2_val.is_signaling_nan() {
+                    self.csr.set_fflags_nv();
+                }
                 let rd_val = self.fpu.min(rs1_val, rs2_val);
                 self.fp_write(rd, rd_val);
             }
@@ -909,12 +915,18 @@ impl Machine {
             FpWidth::Single => {
                 let rs1_val = self.fp_register.read_single(rs1);
                 let rs2_val = self.fp_register.read_single(rs2);
+                if rs1_val.is_signaling_nan() || rs2_val.is_signaling_nan() {
+                    self.csr.set_fflags_nv();
+                }
                 let rd_val = self.fpu.max(rs1_val, rs2_val);
                 self.fp_write_single(rd, rd_val);
             }
             FpWidth::Double => {
                 let rs1_val = self.fp_register.read(rs1);
                 let rs2_val = self.fp_register.read(rs2);
+                if rs1_val.is_signaling_nan() || rs2_val.is_signaling_nan() {
+                    self.csr.set_fflags_nv();
+                }
                 let rd_val = self.fpu.max(rs1_val, rs2_val);
                 self.fp_write(rd, rd_val);
             }

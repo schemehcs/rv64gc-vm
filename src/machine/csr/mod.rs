@@ -179,11 +179,15 @@ impl CsrFile {
     }
 
     pub fn accrue_fflags(&mut self, flags: u8) {
-        let old_fflags = self.fcsr.read_fflags();
-        let new_flags = old_fflags | (flags as u64);
-        self.fcsr.write_fflags(new_flags);
+        self.fcsr.accrue_flags(flags);
         self.set_fp_dirty();
     }
+
+    pub fn set_fflags_nv(&mut self) {
+        self.fcsr.set_nv();
+        self.set_fp_dirty();
+    }
+
 }
 
 #[cfg(test)]
