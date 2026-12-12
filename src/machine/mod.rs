@@ -1385,8 +1385,8 @@ impl Machine {
                         if !self.csr.is_fp_enabled() {
                             return Err(ExecutionCond::FpError);
                         }
-                        let addr = self.effective_addr(&imm, rs1 + 8);
-                        self.fp_load(FpWidth::Double, rd + 8, addr)?;
+                        let addr = self.effective_addr(&imm, rs1);
+                        self.fp_load(FpWidth::Double, rd, addr)?;
                     }
                     &Fldsp { rd, imm } => {
                         if !self.csr.is_fp_enabled() {
@@ -1399,8 +1399,8 @@ impl Machine {
                         if !self.csr.is_fp_enabled() {
                             return Err(ExecutionCond::FpError);
                         }
-                        let addr = self.effective_addr(&imm, rs1 + 8);
-                        self.fp_store(FpWidth::Double, rs2 + 8, addr)?;
+                        let addr = self.effective_addr(&imm, rs1);
+                        self.fp_store(FpWidth::Double, rs2, addr)?;
                     }
                     &Fsdsp { rs2, imm } => {
                         if !self.csr.is_fp_enabled() {
@@ -1450,13 +1450,13 @@ impl Machine {
                             return Ok(target);
                         }
                     }
-                    &Jr { rs1 } => return Ok(self.effective_addr(&Imm::zero(), rs1)),
+                    &Jr { rs1 } => return Ok(self.jalr(0, &Imm::zero(), rs1, compressed_ir.len())),
                     &Jalr { rs1 } => {
                         return Ok(self.jalr(1, &Imm::zero(), rs1, compressed_ir.len()));
                     }
                     &Mv { rd, rs2 } => self.register.mov(rd, rs2),
                     &Ebreak => return Err(ExecutionCond::Breakpoint),
-                    &Swap { rs2, imm } => self.store(
+                    &Swsp { rs2, imm } => self.store(
                         MemWidth::Word,
                         rs2,
                         self.effective_addr(&imm, 2),

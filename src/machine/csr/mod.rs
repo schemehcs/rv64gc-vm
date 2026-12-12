@@ -86,6 +86,7 @@ impl CsrFile {
                 }
                 self.fcsr.read_fcsr()
             }
+            0x100 => self.mstatus.read_sstatus(),
             0x300 => self.mstatus.read_mstatus(),
             0x301 => MISA,
             0x305 => self.mtvec,
@@ -132,6 +133,7 @@ impl CsrFile {
                 self.fcsr.write_fcsr(val);
                 self.set_fp_dirty();
             }
+            0x100 => self.mstatus.write_sstatus(val),
             0x300 => self.mstatus.write_mstatus(val),
             0x301 => (),
             0x305 => self.mtvec = val,
@@ -181,5 +183,27 @@ impl CsrFile {
         let new_flags = old_fflags | (flags as u64);
         self.fcsr.write_fflags(new_flags);
         self.set_fp_dirty();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CsrFile, CsrOp};
+    use crate::machine::mode::Mode;
+
+    #[test]
+    fn sstatus_reads_and_writes_supervisor_status_fields() {
+        let mut csrs = CsrFile::default();
+        let written = (1 << 13) | (1 << 1) | (1 << 3) | (1 << 11);
+
+        csrs.dispatch(CsrOp::Write, Mode::Supervisor, 0x100, written)
+            .unwrap();
+
+        let sstatus = csrs.read(Mode::Supervisor, 0x100).unwrap();
+        assert_eq!(sstatus & ((0b11 << 13) | (1 << 1)), (1 << 13) | (1 << 1));
+        assert_eq!(sstatus & ((1 << 3) | (0b11 << 11)), 0);
+
+        let mstatus = csrs.read(Mode::Machine, 0x300).unwrap();
+        assert_eq!(mstatus & ((0b11 << 13) | (1 << 1)), (1 << 13) | (1 << 1));
     }
 }

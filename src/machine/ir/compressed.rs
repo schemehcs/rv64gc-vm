@@ -109,7 +109,7 @@ pub enum CompressedIr {
         rs2: u8,
         imm: Imm,
     },
-    Swap {
+    Swsp {
         rs2: u8,
         imm: Imm,
     },
@@ -125,11 +125,11 @@ impl CompressedIr {
     }
 
     fn r_4_2(val: u16) -> u8 {
-        ((val >> 2) & 0x7) as u8
+        (((val >> 2) & 0x7) | 0x8) as u8
     }
 
     fn r_9_7(val: u16) -> u8 {
-        ((val >> 7) & 0x7) as u8
+        (((val >> 7) & 0x7) | 0x8) as u8
     }
 
     fn r_11_7(val: u16) -> u8 {
@@ -312,6 +312,22 @@ impl From<u16> for CssFmt {
         let imm_7_6 = val >> 7 & 0x3;
         let imm_val = imm_5_2 << 2 | imm_7_6 << 6;
         let imm = Imm::from_u16(imm_val, 8);
+        Self { rs2, imm }
+    }
+}
+
+struct CssDFmt {
+    rs2: u8,
+    imm: Imm,
+}
+
+impl From<u16> for CssDFmt {
+    fn from(val: u16) -> Self {
+        let rs2 = CompressedIr::r_6_2(val);
+        let imm_5_3 = (val >> 10) & 0x7;
+        let imm_8_6 = (val >> 7) & 0x7;
+        let imm_val = imm_8_6 << 6 | imm_5_3 << 3;
+        let imm = Imm::from_u16(imm_val, 9);
         Self { rs2, imm }
     }
 }
@@ -537,7 +553,12 @@ impl TryFrom<u16> for CompressedIr {
                     Shl { rd, imm }
                 }
                 0x1 => {
-                    let CspFmt { rd, imm, .. } = val.into();
+                    let rd = CompressedIr::r_11_7(val);
+                    let imm_4_3 = (val >> 5) & 0x3;
+                    let imm_5 = (val >> 12) & 0x1;
+                    let imm_8_6 = (val >> 2) & 0x7;
+                    let imm_val = imm_4_3 << 3 | imm_5 << 5 | imm_8_6 << 6;
+                    let imm = Imm::from_u16(imm_val, 9);
                     Fldsp { rd, imm }
                 }
                 0x2 => {
@@ -574,6 +595,9 @@ impl TryFrom<u16> for CompressedIr {
                     let CrFmt { rd: rs1, rs2 } = val.into();
                     if inst_12 == 0 {
                         if rs2 == 0 {
+                            if rs1 == 0 {
+                                return Err(IrError::InvalidIrCode(IrCode::Compressed(val)));
+                            }
                             Jr { rs1 }
                         } else {
                             Mv { rd: rs1, rs2 }
@@ -589,17 +613,15 @@ impl TryFrom<u16> for CompressedIr {
                     }
                 }
                 0x5 => {
-                    let CssFmt { rs2, imm, .. } = val.into();
-                    let imm = imm << 1;
+                    let CssDFmt { rs2, imm, .. } = val.into();
                     Fsdsp { rs2, imm }
                 }
                 0x6 => {
                     let CssFmt { rs2, imm, .. } = val.into();
-                    Swap { rs2, imm }
+                    Swsp { rs2, imm }
                 }
                 0x7 => {
-                    let CssFmt { rs2, imm, .. } = val.into();
-                    let imm = imm << 1;
+                    let CssDFmt { rs2, imm, .. } = val.into();
                     Sdsp { rs2, imm }
                 }
                 _ => unreachable!(),
