@@ -1,11 +1,5 @@
 use std::fmt::Display;
 
-use thiserror::Error;
-
-#[derive(Debug, Error)]
-#[error("mode error")]
-pub struct ModeError;
-
 #[derive(PartialOrd, Ord, PartialEq, Eq, Copy, Clone, Default)]
 #[repr(u8)]
 pub enum Mode {

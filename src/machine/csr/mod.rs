@@ -17,6 +17,12 @@ use mstatus::Mstatus;
 pub const MEDELEG: u64 = 0xb1ff;
 pub const MIDELEG: u64 = 0x222;
 pub const CAUSE_MSB: u64 = 1 << 63;
+const M_VENDOR_ID: u64 = 0;
+const M_ARCH_ID: u64 = 0;
+const M_IMP_ID: u64 = 0;
+const M_HART_ID: u64 = 0;
+const COUNT_MASK: u64 = 0xffff_ffff;
+const PMP_MASK: u64 = 0x003f_ffff_ffff_ffff;
 
 #[derive(Debug, Error)]
 pub enum CsrError {
@@ -58,6 +64,17 @@ pub struct CsrFile {
     mtval: u64,
     stval: u64,
     mip: Mip, // mip & sip
+    satp: u64,
+    scounteren: u64,
+    mcounteren: u64,
+    mcountinhibit: u64,
+    pmpcfg0: u64,
+    pmpcfg2: u64,
+    pmpaddr: [u64; 16],
+    mcycle: u64,
+    minstret: u64,
+    skip_mcycle: bool,
+    skip_minstret: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]
@@ -92,10 +109,19 @@ impl CsrFile {
         if !Self::check_mode(mode, csr) {
             return Err(CsrError::InsufficientMode);
         }
-        self.read_unchecked(csr)
+        self.read_unchecked(mode, csr)
     }
 
-    fn read_unchecked(&self, csr: u16) -> Result<u64, CsrError> {
+    fn check_counter_en(&self, mode: Mode, csr: u16) -> bool {
+        let bit = 1u64 << (csr & 0x1f);
+        match mode {
+            Mode::Machine => true,
+            Mode::Supervisor => (self.mcounteren & bit) != 0,
+            Mode::User => (self.mcounteren & self.scounteren & bit) != 0,
+        }
+    }
+
+    fn read_unchecked(&self, mode: Mode, csr: u16) -> Result<u64, CsrError> {
         let val = match csr {
             0x001 => {
                 if !self.mstatus.is_fp_enabled() {
@@ -118,22 +144,58 @@ impl CsrFile {
             0x100 => self.mstatus.read_sstatus(),
             0x104 => self.mie.read_sie(),
             0x105 => self.stvec,
+            0x106 => self.scounteren,
             0x140 => self.sscratch,
             0x141 => self.sepc,
             0x142 => self.scause,
             0x143 => self.stval,
             0x144 => self.mip.read_sip(),
+            0x180 => {
+                if mode == Mode::Supervisor && self.mstatus.get_tvm() != 0 {
+                    return Err(CsrError::InsufficientMode);
+                } else {
+                    self.satp
+                }
+            }
             0x300 => self.mstatus.read_mstatus(),
             0x301 => MISA,
             0x302 => self.medeleg,
             0x303 => self.mideleg,
             0x304 => self.mie.read_mie(),
             0x305 => self.mtvec,
+            0x306 => self.mcounteren,
+            0x320 => self.mcountinhibit,
             0x340 => self.mscratch,
             0x341 => self.mepc,
             0x342 => self.mcause,
             0x343 => self.mtval,
             0x344 => self.mip.read_mip(),
+            0x3a0 => self.pmpcfg0,
+            0x3a2 => self.pmpcfg2,
+            0x3b0..=0x3bf => {
+                let offset = (csr - 0x3b0) as usize;
+                self.pmpaddr[offset]
+            }
+            0xb00 => self.mcycle,
+            0xb02 => self.minstret,
+            0xc00 => {
+                if self.check_counter_en(mode, csr) {
+                    self.mcycle
+                } else {
+                    return Err(CsrError::InsufficientMode);
+                }
+            }
+            0xc02 => {
+                if self.check_counter_en(mode, csr) {
+                    self.minstret
+                } else {
+                    return Err(CsrError::InsufficientMode);
+                }
+            }
+            0xf11 => M_VENDOR_ID,
+            0xf12 => M_ARCH_ID,
+            0xf13 => M_IMP_ID,
+            0xf14 => M_HART_ID,
             _ => return Err(CsrError::UnknownCsr),
         };
         Ok(val)
@@ -146,12 +208,12 @@ impl CsrFile {
         if !Self::check_mode(mode, csr) {
             return Err(CsrError::InsufficientMode);
         }
-        let old_val = self.read_unchecked(csr)?;
-        self.write_unchecked(csr, val)?;
+        let old_val = self.read_unchecked(mode, csr)?;
+        self.write_unchecked(mode, csr, val)?;
         Ok(old_val)
     }
 
-    fn write_unchecked(&mut self, csr: u16, val: u64) -> Result<(), CsrError> {
+    fn write_unchecked(&mut self, mode: Mode, csr: u16, val: u64) -> Result<(), CsrError> {
         match csr {
             0x001 => {
                 if !self.mstatus.is_fp_enabled() {
@@ -177,22 +239,46 @@ impl CsrFile {
             0x100 => self.mstatus.write_sstatus(val),
             0x104 => self.mie.write_sie(val),
             0x105 => self.set_stvec(val),
+            0x106 => self.scounteren = val & COUNT_MASK,
             0x140 => self.sscratch = val,
             0x141 => self.set_sepc(val),
             0x142 => self.scause = val,
             0x143 => self.stval = val,
             0x144 => self.mip.write_sip(val),
+            0x180 => {
+                if mode == Mode::Supervisor && self.mstatus.get_tvm() != 0 {
+                    return Err(CsrError::InsufficientMode);
+                } else {
+                    self.satp = val;
+                }
+            }
             0x300 => self.mstatus.write_mstatus(val),
             0x301 => (),
             0x302 => self.medeleg = val & MEDELEG,
             0x303 => self.mideleg = val & MIDELEG,
             0x304 => self.mie.write_mie(val),
+            0x306 => self.mcounteren = val & COUNT_MASK,
             0x305 => self.set_mtvec(val),
+            0x320 => self.mcountinhibit = val & COUNT_MASK,
             0x340 => self.mscratch = val,
             0x341 => self.set_mepc(val),
             0x342 => self.mcause = val,
             0x343 => self.mtval = val,
             0x344 => self.mip.write_mip(val),
+            0x3a0 => self.pmpcfg0 = val,
+            0x3a2 => self.pmpcfg2 = val,
+            0x3b0..=0x3bf => {
+                let offset = (csr - 0x3b0) as usize;
+                self.pmpaddr[offset] = val & PMP_MASK;
+            }
+            0xb00 => {
+                self.mcycle = val;
+                self.skip_mcycle = true;
+            }
+            0xb02 => {
+                self.minstret = val;
+                self.skip_minstret = true;
+            }
             _ => return Err(CsrError::UnknownCsr),
         };
         Ok(())
@@ -264,6 +350,19 @@ impl CsrFile {
         Ok((mode, pc))
     }
 
+    pub fn update_cycle(&mut self, trapped: bool) {
+        if self.skip_mcycle {
+            self.skip_mcycle = false;
+        } else if self.mcountinhibit & 1 == 0 {
+            self.mcycle = self.mcycle.wrapping_add(1);
+        }
+        if self.skip_minstret {
+            self.skip_minstret = false;
+        } else if !trapped && self.mcountinhibit & 0x4 == 0 {
+            self.minstret = self.minstret.wrapping_add(1);
+        }
+    }
+
     fn set_stvec(&mut self, val: u64) {
         self.stvec = xtvec_val(self.stvec, val);
     }
@@ -279,5 +378,4 @@ impl CsrFile {
     fn set_sepc(&mut self, val: u64) {
         self.sepc = val & !0b1;
     }
-
 }

@@ -27,12 +27,6 @@ use crate::machine::{
     trap::Trap::{self, IllegalInstruction},
 };
 
-impl Sign {
-    pub fn is_signed(&self) -> bool {
-        matches!(self, Sign::Signed)
-    }
-}
-
 pub struct Machine {
     mode: Mode,
     register: RegisterFile,
@@ -60,17 +54,19 @@ impl Machine {
 
     pub fn run(&mut self) {
         loop {
-            match self.step() {
-                Ok(next_pc) => self.pc = next_pc,
-                Err(trap) => self.take_trap(trap),
-            }
+            let (trapped, next_pc) = match self.step() {
+                Ok(next_pc) => (false, next_pc),
+                Err(trap) => (true, self.take_trap(trap)),
+            };
+            self.csr.update_cycle(trapped);
+            self.pc = next_pc;
         }
     }
 
-    pub fn take_trap(&mut self, trap: Trap) {
+    pub fn take_trap(&mut self, trap: Trap) -> u64 {
         let (target_mode, target_pc) = self.csr.trap(self.mode, self.pc, trap);
         self.mode = target_mode;
-        self.pc = target_pc;
+        target_pc
     }
 
     pub fn debug(&self) {
@@ -1513,13 +1509,19 @@ impl Machine {
     }
 
     fn sret(&mut self) -> Result<u64, ExecutionCond> {
-        let (mode, pc) = self.csr.sret(self.mode).map_err(|_| ExecutionCond::ModeError)?;
+        let (mode, pc) = self
+            .csr
+            .sret(self.mode)
+            .map_err(|_| ExecutionCond::ModeError)?;
         self.mode = mode;
         Ok(pc)
     }
 
     fn mret(&mut self) -> Result<u64, ExecutionCond> {
-        let (mode, pc) = self.csr.mret(self.mode).map_err(|_| ExecutionCond::ModeError)?;
+        let (mode, pc) = self
+            .csr
+            .mret(self.mode)
+            .map_err(|_| ExecutionCond::ModeError)?;
         self.mode = mode;
         Ok(pc)
     }

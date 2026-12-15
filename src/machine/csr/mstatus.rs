@@ -10,6 +10,7 @@ const MPIE: Field = (1 << 7, 7);
 
 /// [M]Previous Privilege
 const MPP_ILLEGAL: u64 = 0b10 << 11;
+
 const MPP: Field = (0b11 << 11, 11);
 
 /// [S]Interrupt Enable
@@ -24,10 +25,12 @@ const SPP: Field = (0b11 << 8, 8);
 /// [U] X-LEN
 // hardwire(0b10) => 64 bit U-mode
 const UXL_VAL: u64 = 0b10 << 32;
+
 const UXL: Field = (0b11 << 32, 32);
 
 // hardwire(0b10) => 64 bit S-mode
 const SXL_VAL: u64 = 0b10 << 34;
+
 const SXL: Field = (0b11 << 34, 34);
 
 /*
@@ -39,13 +42,16 @@ Floating-Point Status.
    - Dirty (3)
  */
 const FS_OFF: u64 = 0;
+/*
 const FS_INITIAL: u64 = 0b01 << 13;
 const FS_CLEAN: u64 = 0b10 << 13;
+*/
 const FS_DIRTY: u64 = 0b11 << 13;
+
 const FS: Field = (0b11 << 13, 13);
 
 // User-Mode extendsion status
-const XS: Field = (0b11 << 15, 15);
+//const XS: Field = (0b11 << 15, 15);
 
 const SD: Field = (1 << 63, 63);
 
@@ -62,11 +68,14 @@ const TW: Field = (1 << 21, 21);
 const TSR: Field = (1 << 22, 22);
 
 pub const WRITEABLE_S_MODE: u64 = SIE.0 | SPIE.0 | SPP.0 | FS.0 | SUM.0 | MXR.0;
+
 pub const READABLE_S_MODE: u64 = WRITEABLE_S_MODE | UXL.0;
 
 pub const WRITEABLE_M_MODE_KEEP_MPP: u64 =
     WRITEABLE_S_MODE | MIE.0 | MPIE.0 | MPRV.0 | TVM.0 | TW.0 | TSR.0;
+
 pub const WRITEABLE_M_MODE: u64 = WRITEABLE_M_MODE_KEEP_MPP | MPP.0;
+
 pub const READABLE_M_MODE: u64 = WRITEABLE_M_MODE | SXL.0 | UXL.0;
 
 pub struct Mstatus(u64);
@@ -176,5 +185,9 @@ impl Mstatus {
 
     pub fn get_tsr(&self) -> u64 {
         self.get_field(TSR)
+    }
+
+    pub fn get_tvm(&self) -> u64 {
+        self.get_field(TVM)
     }
 }

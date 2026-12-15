@@ -24,10 +24,13 @@ pub enum Trap {
     EnvironmentCallFromSMode,
     #[error("EnvironmentCallFromMMode")]
     EnvironmentCallFromMMode,
+    #[allow(dead_code)]
     #[error("InstructionPageFault {0:x}")]
     InstructionPageFault(u64),
+    #[allow(dead_code)]
     #[error("LoadPageFault {0:x}")]
     LoadPageFault(u64),
+    #[allow(dead_code)]
     #[error("StorePageFault {0:x}")]
     StorePageFault(u64),
 }
@@ -50,46 +53,6 @@ impl Trap {
             &InstructionPageFault(v) => (12, v),
             &LoadPageFault(v) => (13, v),
             &StorePageFault(v) => (15, v),
-        }
-    }
-
-    pub fn cause(&self) -> u64 {
-        use Trap::*;
-        match self {
-            InstructionAddressMisaligned(_) => 0,
-            InstructionAccessFault(_) => 1,
-            IllegalInstruction(_) => 2,
-            Breakpoint(_) => 3,
-            LoadAddressMisaligned(_) => 4,
-            LoadAccessFault(_) => 5,
-            StoreAddressMisaligned(_) => 6,
-            StoreAccessFault(_) => 7,
-            EnvironmentCallFromUMode => 8,
-            EnvironmentCallFromSMode => 9,
-            EnvironmentCallFromMMode => 11,
-            InstructionPageFault(_) => 12,
-            LoadPageFault(_) => 13,
-            StorePageFault(_) => 15,
-        }
-    }
-
-    pub fn tval(&self) -> u64 {
-        use Trap::*;
-        match self {
-            &InstructionAddressMisaligned(v) => v,
-            &InstructionAccessFault(v) => v,
-            &IllegalInstruction(v) => v,
-            &Breakpoint(v) => v,
-            &LoadAddressMisaligned(v) => v,
-            &LoadAccessFault(v) => v,
-            &StoreAddressMisaligned(v) => v,
-            &StoreAccessFault(v) => v,
-            &EnvironmentCallFromUMode => 0,
-            &EnvironmentCallFromSMode => 0,
-            &EnvironmentCallFromMMode => 0,
-            &InstructionPageFault(v) => v,
-            &LoadPageFault(v) => v,
-            &StorePageFault(v) => v,
         }
     }
 }

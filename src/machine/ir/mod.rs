@@ -15,6 +15,12 @@ pub enum Sign {
     Unsigned,
 }
 
+impl Sign {
+    pub fn is_signed(&self) -> bool {
+        matches!(self, Sign::Signed)
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum IrError {
     #[error("invalid ir code {0}")]
@@ -70,15 +76,6 @@ pub enum Var {
 pub enum Ir {
     Compressed(CompressedIr),
     Regular(RegularIr),
-}
-
-impl Ir {
-    pub const fn len(&self) -> u64 {
-        match self {
-            Ir::Compressed(c) => c.len(),
-            Ir::Regular(r) => r.len(),
-        }
-    }
 }
 
 impl TryFrom<&IrCode> for Ir {

@@ -1,4 +1,5 @@
 pub const FFLAGS: u64 = 0x1f;
+
 /*
 /// Inexact
 pub const NX: u8 = 0x1;
@@ -37,8 +38,8 @@ impl Fcsr {
     }
 
     pub fn write_frm(&mut self, val: u64) {
-        let new_frm = (val << FRM_OFFSET);
-        self.0 = (self.0 & !FRM) | new_frm;
+        let new_frm = val << FRM_OFFSET;
+        self.0 = self.0 & !FRM | new_frm;
     }
 
     pub fn read_frm(&self) -> u64 {
