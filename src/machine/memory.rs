@@ -3,11 +3,15 @@ use super::ir::IrWidth;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
-pub enum MemoryError {
+pub enum LoadError {
     #[error("load address misaligned {addr:x}")]
     LoadAddressMisaligned { addr: u64 },
     #[error("load access fault {addr:x}")]
     LoadAccessFault { addr: u64 },
+}
+
+#[derive(Debug, Error)]
+pub enum StoreError {
     #[error("store address misaligned {addr:x}")]
     StoreAddressMisaligned { addr: u64 },
     #[error("store access fault {addr:x}")]
@@ -20,6 +24,18 @@ pub enum MemWidth {
     Half,
     Word,
     Double,
+}
+
+impl MemWidth {
+    pub fn len(&self) -> u64 {
+        use MemWidth::*;
+        match self {
+            Byte => 1,
+            Half => 2,
+            Word => 4,
+            Double => 8,
+        }
+    }
 }
 
 impl From<&IrWidth> for MemWidth {
@@ -37,6 +53,17 @@ pub enum Cap {
     Half(u16),
     Word(u32),
     Double(u64),
+}
+
+impl Cap {
+    pub fn len(&self) -> u64 {
+        match self {
+            Cap::Byte(_) => 1,
+            Cap::Half(_) => 2,
+            Cap::Word(_) => 4,
+            Cap::Double(_) => 8,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -84,7 +111,7 @@ pub struct Memory {
 }
 
 impl Memory {
-    pub fn check_alignment(addr: u64, len: usize, alignment: Alignment) -> bool {
+    pub fn check_alignment(addr: u64, len: u64, alignment: Alignment) -> bool {
         match alignment {
             Alignment::DataWidth => {
                 if len == 0 {
@@ -108,22 +135,22 @@ impl Memory {
         self.ram.len()
     }
 
-    pub fn slice(&self, addr: u64, len: usize, alignment: Alignment) -> Result<&[u8], MemoryError> {
+    pub fn slice(&self, addr: u64, len: u64, alignment: Alignment) -> Result<&[u8], LoadError> {
         if !Self::check_alignment(addr, len, alignment) {
-            return Err(MemoryError::LoadAddressMisaligned { addr });
+            return Err(LoadError::LoadAddressMisaligned { addr });
         }
-        let addr_us = usize::try_from(addr).map_err(|_| MemoryError::LoadAccessFault { addr })?;
+        let addr_us = usize::try_from(addr).map_err(|_| LoadError::LoadAccessFault { addr })?;
         if len == 0 {
             if addr_us > self.len() {
-                return Err(MemoryError::LoadAccessFault { addr });
+                return Err(LoadError::LoadAccessFault { addr });
             }
             return Ok(&self.ram[addr_us..addr_us]);
         }
         let end = addr_us
-            .checked_add(len)
-            .ok_or(MemoryError::LoadAccessFault { addr })?;
+            .checked_add(usize::try_from(len).unwrap())
+            .ok_or(LoadError::LoadAccessFault { addr })?;
         if end > self.ram.len() {
-            return Err(MemoryError::LoadAccessFault { addr });
+            return Err(LoadError::LoadAccessFault { addr });
         }
         Ok(&self.ram[addr_us..end])
     }
@@ -133,34 +160,30 @@ impl Memory {
         addr: u64,
         slice: &[u8],
         alignment: Alignment,
-    ) -> Result<(), MemoryError> {
-        let addr_us = usize::try_from(addr).map_err(|_| MemoryError::StoreAccessFault { addr })?;
-        let len = slice.len();
+    ) -> Result<(), StoreError> {
+        let addr_us = usize::try_from(addr).map_err(|_| StoreError::StoreAccessFault { addr })?;
+        let len_usize = slice.len();
+        let len = u64::try_from(slice.len()).unwrap();
         if len == 0 {
             if addr_us > self.len() {
-                return Err(MemoryError::StoreAccessFault { addr });
+                return Err(StoreError::StoreAccessFault { addr });
             }
             return Ok(());
         }
         if !Self::check_alignment(addr, len, alignment) {
-            return Err(MemoryError::StoreAddressMisaligned { addr });
+            return Err(StoreError::StoreAddressMisaligned { addr });
         }
         let end = addr_us
-            .checked_add(len)
-            .ok_or(MemoryError::StoreAccessFault { addr })?;
+            .checked_add(len_usize)
+            .ok_or(StoreError::StoreAccessFault { addr })?;
         if end > self.ram.len() {
-            return Err(MemoryError::StoreAccessFault { addr });
+            return Err(StoreError::StoreAccessFault { addr });
         }
         self.ram[addr_us..end].copy_from_slice(slice);
         Ok(())
     }
 
-    pub fn load(
-        &self,
-        addr: u64,
-        width: MemWidth,
-        alignment: Alignment,
-    ) -> Result<Cap, MemoryError> {
+    pub fn load(&self, addr: u64, width: MemWidth, alignment: Alignment) -> Result<Cap, LoadError> {
         let cap = match width {
             MemWidth::Byte => Cap::Byte(self.load_u8(addr, alignment)?),
             MemWidth::Half => Cap::Half(self.load_u16(addr, alignment)?),
@@ -170,7 +193,7 @@ impl Memory {
         Ok(cap)
     }
 
-    pub fn store(&mut self, addr: u64, cap: &Cap, alignment: Alignment) -> Result<(), MemoryError> {
+    pub fn store(&mut self, addr: u64, cap: &Cap, alignment: Alignment) -> Result<(), StoreError> {
         match cap {
             Cap::Byte(byte) => self.store_slice(addr, &byte.to_le_bytes(), alignment),
             Cap::Half(half) => self.store_slice(addr, &half.to_le_bytes(), alignment),
@@ -179,24 +202,24 @@ impl Memory {
         }
     }
 
-    pub fn load_u8(&self, addr: u64, alignment: Alignment) -> Result<u8, MemoryError> {
+    pub fn load_u8(&self, addr: u64, alignment: Alignment) -> Result<u8, LoadError> {
         let sl = self.slice(addr, 1, alignment)?;
         Ok(u8::from_le_bytes(sl.try_into().unwrap()))
     }
 
-    pub fn load_u16(&self, addr: u64, alignment: Alignment) -> Result<u16, MemoryError> {
+    pub fn load_u16(&self, addr: u64, alignment: Alignment) -> Result<u16, LoadError> {
         Ok(u16::from_le_bytes(
             self.slice(addr, 2, alignment)?.try_into().unwrap(),
         ))
     }
 
-    pub fn load_u32(&self, addr: u64, alignment: Alignment) -> Result<u32, MemoryError> {
+    pub fn load_u32(&self, addr: u64, alignment: Alignment) -> Result<u32, LoadError> {
         Ok(u32::from_le_bytes(
             self.slice(addr, 4, alignment)?.try_into().unwrap(),
         ))
     }
 
-    pub fn load_u64(&self, addr: u64, alignment: Alignment) -> Result<u64, MemoryError> {
+    pub fn load_u64(&self, addr: u64, alignment: Alignment) -> Result<u64, LoadError> {
         Ok(u64::from_le_bytes(
             self.slice(addr, 8, alignment)?.try_into().unwrap(),
         ))

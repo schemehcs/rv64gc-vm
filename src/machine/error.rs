@@ -1,14 +1,7 @@
-use super::ir::IrCode;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ExecutionCond {
-    #[error("instruction address misaligned {addr:x}")]
-    InstructionAddressMisaligned { addr: u64 },
-    #[error("instruction access fault {addr:x}")]
-    InstructionAccessFault { addr: u64 },
-    #[error("illegal instruction")]
-    IllegalInstruction { ir_code: IrCode },
     #[error("breakpoint")]
     Breakpoint,
     #[error("load address misaligned {addr:x}")]
@@ -25,4 +18,6 @@ pub enum ExecutionCond {
     CsrError,
     #[error("fp error")]
     FpError,
+    #[error("mode error")]
+    ModeError,
 }

@@ -1,26 +1,30 @@
 mod arith;
 mod csr;
 mod error;
-mod exception;
 mod fp_register;
 mod ir;
 mod memory;
 mod mode;
 mod register;
+mod trap;
 
 use arith::{Cmp, ShrType};
 use csr::{CsrError, CsrFile, CsrOp};
 use error::ExecutionCond;
 use fp_register::FpRegisterFile;
 use ir::{Imm, Ir, IrCode, IrError, IrWidth, Sign, Var};
-use memory::{Alignment, Cap, MemWidth, Memory, MemoryError};
+use memory::{Alignment, Cap, MemWidth, Memory};
 use mode::Mode;
 use register::RegisterFile;
 use softfloat_pure::{FPU, Float, RoundingMode, float32_t, float64_t};
 
-use crate::machine::ir::regular::{
-    AmoOp, AtomIr, FpArithOp, FpCmpOp, FpCvtType, FpFusedOp, FpIr, FpMovType, FpRoundingMode,
-    FpSgnjOp, FpWidth,
+use crate::machine::{
+    ir::regular::{
+        AmoOp, AtomIr, FpArithOp, FpCmpOp, FpCvtType, FpFusedOp, FpIr, FpMovType, FpRoundingMode,
+        FpSgnjOp, FpWidth,
+    },
+    memory::{LoadError, StoreError},
+    trap::Trap::{self, IllegalInstruction},
 };
 
 impl Sign {
@@ -36,7 +40,7 @@ pub struct Machine {
     fpu: FPU,
     csr: CsrFile,
     memory: Memory,
-    reservation: Option<(u64, IrWidth)>,
+    reservation: Option<(u64, u64)>,
     pc: u64,
 }
 
@@ -56,8 +60,17 @@ impl Machine {
 
     pub fn run(&mut self) {
         loop {
-            self.pc = self.step().unwrap();
+            match self.step() {
+                Ok(next_pc) => self.pc = next_pc,
+                Err(trap) => self.take_trap(trap),
+            }
         }
+    }
+
+    pub fn take_trap(&mut self, trap: Trap) {
+        let (target_mode, target_pc) = self.csr.trap(self.mode, self.pc, trap);
+        self.mode = target_mode;
+        self.pc = target_pc;
     }
 
     pub fn debug(&self) {
@@ -72,14 +85,17 @@ impl Machine {
         }
     }
 
-    pub fn load_bin(&mut self, addr: u64, bin: &[u8]) -> Result<(), MemoryError> {
+    pub fn load_bin(&mut self, addr: u64, bin: &[u8]) -> Result<(), StoreError> {
         self.memory.store_slice(addr, bin, memory::Alignment::None)
     }
 
-    fn step(&mut self) -> Result<u64, ExecutionCond> {
-        let ir_code = self.load_ir_code(self.pc)?;
-        let ir = Self::parse_ir_code(&ir_code)?;
+    fn step(&mut self) -> Result<u64, Trap> {
+        let ir_code = self
+            .load_ir_code(self.pc)
+            .map_err(Self::map_load_ir_error)?;
+        let ir = Self::parse_ir_code(&ir_code).map_err(Self::map_parse_ir_error)?;
         self.execute_ir(&ir)
+            .map_err(|e| self.map_execute_ir_error(e, &ir_code))
     }
 
     #[inline]
@@ -87,12 +103,31 @@ impl Machine {
         self.pc.wrapping_add(offset)
     }
 
-    fn reserve(&mut self, addr: u64, width: IrWidth) {
-        self.reservation = Some((addr, width))
+    fn reserve(&mut self, start: u64, len: u64) -> Result<(), ()> {
+        let end = match start.checked_add(len) {
+            Some(e) => e,
+            None => return Err(()),
+        };
+        self.reservation = Some((start, end));
+        Ok(())
     }
 
-    fn check_reservation(&mut self, addr: u64, width: IrWidth) -> bool {
-        self.reservation.is_some_and(|r| r == (addr, width))
+    fn check_reservation_exact(&mut self, start: u64, len: u64) -> Result<bool, ()> {
+        let end = match start.checked_add(len) {
+            Some(e) => e,
+            None => return Err(()),
+        };
+        Ok(self.reservation.is_some_and(|r| r == (start, end)))
+    }
+
+    fn check_reservation_intersect(&mut self, start: u64, len: u64) -> Result<bool, ()> {
+        let end = match start.checked_add(len) {
+            Some(e) => e,
+            None => return Err(()),
+        };
+        Ok(self
+            .reservation
+            .is_some_and(|(rstart, rend)| start < rend && end > rstart))
     }
 
     fn clear_reservation(&mut self) {
@@ -420,19 +455,6 @@ impl Machine {
         }
     }
 
-    fn map_memory_error(err: MemoryError) -> ExecutionCond {
-        match err {
-            MemoryError::LoadAddressMisaligned { addr } => {
-                ExecutionCond::LoadAddressMisaligned { addr }
-            }
-            MemoryError::LoadAccessFault { addr } => ExecutionCond::LoadAccessFault { addr },
-            MemoryError::StoreAddressMisaligned { addr } => {
-                ExecutionCond::StoreAddressMisaligned { addr }
-            }
-            MemoryError::StoreAccessFault { addr } => ExecutionCond::StoreAccessFault { addr },
-        }
-    }
-
     fn load_val(
         &mut self,
         mem_width: MemWidth,
@@ -441,7 +463,7 @@ impl Machine {
     ) -> Result<Cap, ExecutionCond> {
         self.memory
             .load(addr, mem_width, alignment)
-            .map_err(Self::map_memory_error)
+            .map_err(Self::map_load_error)
     }
 
     fn load(
@@ -463,14 +485,9 @@ impl Machine {
 
     fn load_reserved(&mut self, width: IrWidth, rd: u8, rs1: u8) -> Result<(), ExecutionCond> {
         let addr = self.register.read_unsigned(rs1);
-        self.load(
-            MemWidth::from(&width),
-            Sign::Signed,
-            rd,
-            addr,
-            Alignment::DataWidth,
-        )?;
-        self.reserve(addr, width);
+        let mem_width = MemWidth::from(&width);
+        self.load(mem_width, Sign::Signed, rd, addr, Alignment::DataWidth)?;
+        self.reserve(addr, mem_width.len()).unwrap(); // this won't happen
         Ok(())
     }
 
@@ -480,9 +497,15 @@ impl Machine {
         cap: &Cap,
         alignment: Alignment,
     ) -> Result<(), ExecutionCond> {
+        if self
+            .check_reservation_intersect(addr, cap.len())
+            .map_err(|_| ExecutionCond::StoreAccessFault { addr })?
+        {
+            self.clear_reservation();
+        }
         self.memory
             .store(addr, &cap, alignment)
-            .map_err(Self::map_memory_error)
+            .map_err(Self::map_store_error)
     }
 
     fn store(
@@ -492,7 +515,6 @@ impl Machine {
         addr: u64,
         alignment: Alignment,
     ) -> Result<(), ExecutionCond> {
-        self.clear_reservation();
         let raw = self.register.read_unsigned(rs2);
         let cap = match mem_width {
             MemWidth::Byte => Cap::Byte(raw as u8),
@@ -515,7 +537,10 @@ impl Machine {
         if !Memory::check_alignment(addr, len, Alignment::DataWidth) {
             return Err(ExecutionCond::StoreAddressMisaligned { addr });
         }
-        if !self.check_reservation(addr, width) {
+        if !self
+            .check_reservation_exact(addr, len)
+            .map_err(|_| ExecutionCond::StoreAccessFault { addr })?
+        {
             self.clear_reservation();
             self.register.write_unsigned(rd, 1);
         } else {
@@ -552,19 +577,6 @@ impl Machine {
         Ok(old_val)
     }
 
-    fn map_amo_error(err: MemoryError) -> ExecutionCond {
-        match err {
-            MemoryError::LoadAddressMisaligned { addr } => {
-                ExecutionCond::StoreAddressMisaligned { addr }
-            }
-            MemoryError::LoadAccessFault { addr } => ExecutionCond::StoreAccessFault { addr },
-            MemoryError::StoreAddressMisaligned { addr } => {
-                ExecutionCond::StoreAddressMisaligned { addr }
-            }
-            MemoryError::StoreAccessFault { addr } => ExecutionCond::StoreAccessFault { addr },
-        }
-    }
-
     fn amo(
         &mut self,
         op: AmoOp,
@@ -581,7 +593,14 @@ impl Machine {
                 let old_val = self
                     .memory
                     .load_u32(addr, Alignment::DataWidth)
-                    .map_err(Self::map_amo_error)?;
+                    .map_err(|le| match le {
+                        LoadError::LoadAddressMisaligned { addr } => {
+                            ExecutionCond::StoreAddressMisaligned { addr }
+                        }
+                        LoadError::LoadAccessFault { addr } => {
+                            ExecutionCond::StoreAccessFault { addr }
+                        }
+                    })?;
                 let rs2_val = self.register.read_word_unsigned(rs2);
                 let new_val = match op {
                     AmoOp::Swap => rs2_val,
@@ -598,16 +617,21 @@ impl Machine {
                         Sign::Unsigned => old_val.max(rs2_val),
                     },
                 };
-                self.memory
-                    .store(addr, &Cap::Word(new_val), Alignment::None)
-                    .map_err(Self::map_amo_error)?;
+                self.store_val(addr, &Cap::Word(new_val), Alignment::None)?;
                 self.register.write_word(rd, old_val as i32);
             }
             IrWidth::Double => {
                 let old_val = self
                     .memory
                     .load_u64(addr, Alignment::DataWidth)
-                    .map_err(Self::map_amo_error)?;
+                    .map_err(|le| match le {
+                        LoadError::LoadAddressMisaligned { addr } => {
+                            ExecutionCond::StoreAddressMisaligned { addr }
+                        }
+                        LoadError::LoadAccessFault { addr } => {
+                            ExecutionCond::StoreAccessFault { addr }
+                        }
+                    })?;
                 let rs2_val = self.register.read_unsigned(rs2);
                 let new_val = match op {
                     AmoOp::Swap => rs2_val,
@@ -624,9 +648,7 @@ impl Machine {
                         Sign::Unsigned => old_val.max(rs2_val),
                     },
                 };
-                self.memory
-                    .store(addr, &Cap::Double(new_val), Alignment::None)
-                    .map_err(Self::map_amo_error)?;
+                self.store_val(addr, &Cap::Double(new_val), Alignment::None)?;
                 self.register.write_unsigned(rd, old_val);
             }
         }
@@ -657,22 +679,22 @@ impl Machine {
 
     fn fp_write(&mut self, rd: u8, rd_val: float64_t) {
         self.fp_register.write(rd, rd_val);
-        self.csr.set_fp_dirty();
+        self.csr.mstatus.set_fp_dirty();
     }
 
     fn fp_write_bits(&mut self, rd: u8, rd_val: u64) {
         self.fp_register.write_bits(rd, rd_val);
-        self.csr.set_fp_dirty();
+        self.csr.mstatus.set_fp_dirty();
     }
 
     fn fp_write_single(&mut self, rd: u8, rd_val: float32_t) {
         self.fp_register.write_single(rd, rd_val);
-        self.csr.set_fp_dirty();
+        self.csr.mstatus.set_fp_dirty();
     }
 
     fn fp_write_single_bits(&mut self, rd: u8, rd_val: u32) {
         self.fp_register.write_single_bits(rd, rd_val);
-        self.csr.set_fp_dirty();
+        self.csr.mstatus.set_fp_dirty();
     }
 
     fn fp_load(&mut self, width: FpWidth, rd: u8, addr: u64) -> Result<(), ExecutionCond> {
@@ -708,7 +730,7 @@ impl Machine {
 
     fn get_rounding_mode(&self, mut rm: FpRoundingMode) -> Result<RoundingMode, ExecutionCond> {
         if rm == FpRoundingMode::Dyn {
-            let frm_rm = self.csr.read_frm();
+            let frm_rm = self.csr.fcsr.read_frm();
             if frm_rm >= 5 {
                 return Err(ExecutionCond::FpError);
             }
@@ -781,7 +803,7 @@ impl Machine {
                 self.fp_write(rd, rd_val);
             }
         };
-        self.csr.accrue_fflags(self.fpu.flags.to_bits());
+        self.csr.fcsr.accrue_fflags(self.fpu.flags.to_bits());
         Ok(())
     }
 
@@ -844,7 +866,7 @@ impl Machine {
                 self.fp_write(rd, rd_val);
             }
         }
-        self.csr.accrue_fflags(self.fpu.flags.to_bits());
+        self.csr.fcsr.accrue_fflags(self.fpu.flags.to_bits());
         Ok(())
     }
 
@@ -890,7 +912,7 @@ impl Machine {
                 let rs1_val = self.fp_register.read_single(rs1);
                 let rs2_val = self.fp_register.read_single(rs2);
                 if rs1_val.is_signaling_nan() || rs2_val.is_signaling_nan() {
-                    self.csr.set_fflags_nv();
+                    self.csr.fcsr.set_nv();
                 }
                 let rd_val = self.fpu.min(rs1_val, rs2_val);
                 self.fp_write_single(rd, rd_val);
@@ -899,13 +921,13 @@ impl Machine {
                 let rs1_val = self.fp_register.read(rs1);
                 let rs2_val = self.fp_register.read(rs2);
                 if rs1_val.is_signaling_nan() || rs2_val.is_signaling_nan() {
-                    self.csr.set_fflags_nv();
+                    self.csr.fcsr.set_nv();
                 }
                 let rd_val = self.fpu.min(rs1_val, rs2_val);
                 self.fp_write(rd, rd_val);
             }
         }
-        self.csr.accrue_fflags(self.fpu.flags.to_bits());
+        self.csr.fcsr.accrue_fflags(self.fpu.flags.to_bits());
         Ok(())
     }
 
@@ -916,7 +938,7 @@ impl Machine {
                 let rs1_val = self.fp_register.read_single(rs1);
                 let rs2_val = self.fp_register.read_single(rs2);
                 if rs1_val.is_signaling_nan() || rs2_val.is_signaling_nan() {
-                    self.csr.set_fflags_nv();
+                    self.csr.fcsr.set_nv();
                 }
                 let rd_val = self.fpu.max(rs1_val, rs2_val);
                 self.fp_write_single(rd, rd_val);
@@ -925,13 +947,13 @@ impl Machine {
                 let rs1_val = self.fp_register.read(rs1);
                 let rs2_val = self.fp_register.read(rs2);
                 if rs1_val.is_signaling_nan() || rs2_val.is_signaling_nan() {
-                    self.csr.set_fflags_nv();
+                    self.csr.fcsr.set_nv();
                 }
                 let rd_val = self.fpu.max(rs1_val, rs2_val);
                 self.fp_write(rd, rd_val);
             }
         }
-        self.csr.accrue_fflags(self.fpu.flags.to_bits());
+        self.csr.fcsr.accrue_fflags(self.fpu.flags.to_bits());
         Ok(())
     }
 
@@ -966,7 +988,7 @@ impl Machine {
                 self.register.write(rd, if cmp_res { 1 } else { 0 });
             }
         }
-        self.csr.accrue_fflags(self.fpu.flags.to_bits());
+        self.csr.fcsr.accrue_fflags(self.fpu.flags.to_bits());
         Ok(())
     }
 
@@ -1111,7 +1133,7 @@ impl Machine {
                 },
             },
         };
-        self.csr.accrue_fflags(self.fpu.flags.to_bits());
+        self.csr.fcsr.accrue_fflags(self.fpu.flags.to_bits());
         Ok(())
     }
 
@@ -1372,8 +1394,8 @@ impl Machine {
                     }
                     &Ecall => return Err(ExecutionCond::EnvironmentCall),
                     &Ebreak => return Err(ExecutionCond::Breakpoint),
-                    &Sret => unimplemented!(),
-                    &Mret => unimplemented!(),
+                    &Sret => return Ok(self.sret()?),
+                    &Mret => return Ok(self.mret()?),
                     &Fence | &FenceI => (),
                     &Csr { op, rd, var, csr } => {
                         let old_val = self
@@ -1383,7 +1405,7 @@ impl Machine {
                     }
                     Atom(atom_ir) => self.execute_atom_ir(atom_ir)?,
                     Fp(fp_ir) => {
-                        if !self.csr.is_fp_enabled() {
+                        if !self.csr.mstatus.is_fp_enabled() {
                             return Err(ExecutionCond::FpError);
                         }
                         self.execute_fp_ir(fp_ir)?;
@@ -1398,28 +1420,28 @@ impl Machine {
                         self.add(IrWidth::Double, Sign::Unsigned, rd, 2, Var::Imm(imm))
                     }
                     &Fld { rd, imm, rs1 } => {
-                        if !self.csr.is_fp_enabled() {
+                        if !self.csr.mstatus.is_fp_enabled() {
                             return Err(ExecutionCond::FpError);
                         }
                         let addr = self.effective_addr(&imm, rs1);
                         self.fp_load(FpWidth::Double, rd, addr)?;
                     }
                     &Fldsp { rd, imm } => {
-                        if !self.csr.is_fp_enabled() {
+                        if !self.csr.mstatus.is_fp_enabled() {
                             return Err(ExecutionCond::FpError);
                         }
                         let addr = self.effective_addr(&imm, 2);
                         self.fp_load(FpWidth::Double, rd, addr)?;
                     }
                     &Fsd { rs2, imm, rs1 } => {
-                        if !self.csr.is_fp_enabled() {
+                        if !self.csr.mstatus.is_fp_enabled() {
                             return Err(ExecutionCond::FpError);
                         }
                         let addr = self.effective_addr(&imm, rs1);
                         self.fp_store(FpWidth::Double, rs2, addr)?;
                     }
                     &Fsdsp { rs2, imm } => {
-                        if !self.csr.is_fp_enabled() {
+                        if !self.csr.mstatus.is_fp_enabled() {
                             return Err(ExecutionCond::FpError);
                         }
                         let addr = self.effective_addr(&imm, 2);
@@ -1490,39 +1512,81 @@ impl Machine {
         }
     }
 
-    fn load_ir_code(&self, addr: u64) -> Result<IrCode, ExecutionCond> {
-        let low_byte = self
-            .memory
-            .load_u8(addr, Alignment::Custom(2))
-            .map_err(Self::map_load_ir_error)?;
+    fn sret(&mut self) -> Result<u64, ExecutionCond> {
+        let (mode, pc) = self.csr.sret(self.mode).map_err(|_| ExecutionCond::ModeError)?;
+        self.mode = mode;
+        Ok(pc)
+    }
+
+    fn mret(&mut self) -> Result<u64, ExecutionCond> {
+        let (mode, pc) = self.csr.mret(self.mode).map_err(|_| ExecutionCond::ModeError)?;
+        self.mode = mode;
+        Ok(pc)
+    }
+
+    fn load_ir_code(&self, addr: u64) -> Result<IrCode, LoadError> {
+        let low_byte = self.memory.load_u8(addr, Alignment::Custom(2))?;
         if low_byte & 0b11 == 0b11 {
             return Ok(IrCode::Regular(
-                self.memory
-                    .load_u32(addr, Alignment::None)
-                    .map_err(Self::map_load_ir_error)?,
+                self.memory.load_u32(addr, Alignment::None)?,
             ));
         } else {
             return Ok(IrCode::Compressed(
-                self.memory
-                    .load_u16(addr, Alignment::None)
-                    .map_err(Self::map_load_ir_error)?,
+                self.memory.load_u16(addr, Alignment::None)?,
             ));
         }
     }
 
-    fn parse_ir_code(ir_code: &IrCode) -> Result<Ir, ExecutionCond> {
-        Ir::try_from(ir_code).map_err(|e| match e {
-            IrError::InvalidIrCode(ic) => ExecutionCond::IllegalInstruction { ir_code: ic },
-        })
+    fn parse_ir_code(ir_code: &IrCode) -> Result<Ir, IrError> {
+        Ir::try_from(ir_code)
     }
 
-    fn map_load_ir_error(err: MemoryError) -> ExecutionCond {
+    fn map_load_error(err: LoadError) -> ExecutionCond {
         match err {
-            MemoryError::LoadAddressMisaligned { addr } => {
-                ExecutionCond::InstructionAddressMisaligned { addr }
+            LoadError::LoadAddressMisaligned { addr } => {
+                ExecutionCond::LoadAddressMisaligned { addr }
             }
-            MemoryError::LoadAccessFault { addr } => ExecutionCond::InstructionAccessFault { addr },
-            _ => unreachable!("load ir error should all be handled"),
+            LoadError::LoadAccessFault { addr } => ExecutionCond::LoadAccessFault { addr },
+        }
+    }
+
+    fn map_store_error(err: StoreError) -> ExecutionCond {
+        match err {
+            StoreError::StoreAddressMisaligned { addr } => {
+                ExecutionCond::StoreAddressMisaligned { addr }
+            }
+            StoreError::StoreAccessFault { addr } => ExecutionCond::StoreAccessFault { addr },
+        }
+    }
+
+    fn map_load_ir_error(err: LoadError) -> Trap {
+        match err {
+            LoadError::LoadAddressMisaligned { addr } => Trap::InstructionAddressMisaligned(addr),
+            LoadError::LoadAccessFault { addr } => Trap::InstructionAccessFault(addr),
+        }
+    }
+
+    fn map_parse_ir_error(err: IrError) -> Trap {
+        match err {
+            IrError::InvalidIrCode(ir_code) => Trap::IllegalInstruction(u64::from(&ir_code)),
+        }
+    }
+
+    fn map_execute_ir_error(&self, err: ExecutionCond, ir_code: &IrCode) -> Trap {
+        match err {
+            ExecutionCond::Breakpoint => Trap::Breakpoint(self.pc),
+            ExecutionCond::LoadAddressMisaligned { addr } => Trap::LoadAddressMisaligned(addr),
+            ExecutionCond::LoadAccessFault { addr } => Trap::LoadAccessFault(addr),
+            ExecutionCond::StoreAddressMisaligned { addr } => Trap::StoreAddressMisaligned(addr),
+            ExecutionCond::StoreAccessFault { addr } => Trap::StoreAccessFault(addr),
+            ExecutionCond::EnvironmentCall => match self.mode {
+                Mode::User => Trap::EnvironmentCallFromUMode,
+                Mode::Supervisor => Trap::EnvironmentCallFromSMode,
+                Mode::Machine => Trap::EnvironmentCallFromMMode,
+            },
+            ExecutionCond::FpError => IllegalInstruction(u64::from(ir_code)),
+            ExecutionCond::CsrError => IllegalInstruction(u64::from(ir_code)),
+            ExecutionCond::ModeError => IllegalInstruction(u64::from(ir_code)),
         }
     }
 }

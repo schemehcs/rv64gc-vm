@@ -28,7 +28,7 @@ pub enum IrWidth {
 }
 
 impl IrWidth {
-    pub fn len(&self) -> usize {
+    pub fn len(&self) -> u64 {
         match self {
             IrWidth::Word => 4,
             IrWidth::Double => 8,
@@ -47,6 +47,15 @@ impl Display for IrCode {
         match self {
             &IrCode::Compressed(c) => write!(f, "compressed 0x{:x}", c),
             &IrCode::Regular(r) => write!(f, "regular 0x{:x}", r),
+        }
+    }
+}
+
+impl From<&IrCode> for u64 {
+    fn from(value: &IrCode) -> Self {
+        match value {
+            &IrCode::Compressed(c_code) => c_code as u64,
+            &IrCode::Regular(r_code) => r_code as u64,
         }
     }
 }

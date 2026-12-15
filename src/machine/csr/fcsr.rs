@@ -12,7 +12,6 @@ pub const DZ: u8 = 0x8;
 /// Invalid operation
 pub const NV: u8 = 0x10;
 
-
 pub const FRM_OFFSET: u8 = 5;
 
 pub const FRM: u64 = 0x7 << FRM_OFFSET;
@@ -38,7 +37,7 @@ impl Fcsr {
     }
 
     pub fn write_frm(&mut self, val: u64) {
-        let new_frm = (val << FRM_OFFSET) & FRM;
+        let new_frm = (val << FRM_OFFSET);
         self.0 = (self.0 & !FRM) | new_frm;
     }
 
@@ -54,13 +53,13 @@ impl Fcsr {
         self.0 & FCSR
     }
 
-    pub fn accrue_flags(&mut self, flags: u8) {
+    pub fn accrue_fflags(&mut self, flags: u8) {
         let old_flags = self.read_fflags();
         let new_flags = old_flags | (flags as u64);
         self.write_fflags(new_flags);
     }
 
     pub fn set_nv(&mut self) {
-        self.accrue_flags(NV);
+        self.accrue_fflags(NV);
     }
 }

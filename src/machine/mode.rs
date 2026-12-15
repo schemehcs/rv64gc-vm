@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -13,15 +15,23 @@ pub enum Mode {
     Machine = 3,
 }
 
-impl TryFrom<u8> for Mode {
-    type Error = ModeError;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
+impl From<u8> for Mode {
+    fn from(value: u8) -> Mode {
         match value {
-            0 => Ok(Mode::User),
-            1 => Ok(Mode::Supervisor),
-            3 => Ok(Mode::Machine),
-            _ => Err(ModeError),
+            0 => Mode::User,
+            1 => Mode::Supervisor,
+            3 => Mode::Machine,
+            _ => panic!("invalid privilege mode {}", value),
+        }
+    }
+}
+
+impl Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Mode::User => write!(f, "UserMode"),
+            Mode::Supervisor => write!(f, "SupervisorMode"),
+            Mode::Machine => write!(f, "MachineMode"),
         }
     }
 }

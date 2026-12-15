@@ -68,6 +68,6 @@ impl From<&Imm> for i32 {
 impl From<&Imm> for i64 {
     fn from(val: &Imm) -> Self {
         let dist = 64 - val.width;
-        ((val.imm << dist) as i64) >> dist
+        ((val.imm as i64) << dist) >> dist
     }
 }

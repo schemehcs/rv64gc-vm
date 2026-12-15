@@ -1,49 +1,34 @@
-pub const MIE_OFFSET: u8 = 3;
+use crate::machine::{
+    csr::flag::{Field, Flag},
+    mode::Mode,
+};
 
-pub const MIE: u64 = 1 << MIE_OFFSET;
+const MIE: Field = (1 << 3, 3);
 
 /// [M]Previous Interrupt Enable
-pub const MPIE_OFFSET: u8 = 7;
-
-pub const MPIE: u64 = 1 << MPIE_OFFSET;
+const MPIE: Field = (1 << 7, 7);
 
 /// [M]Previous Privilege
-pub const MPP_OFFSET: u8 = 11;
-
-pub const MPP_ILLEGAL: u64 = 0b10 << MPP_OFFSET;
-
-pub const MPP: u64 = 0b11 << MPP_OFFSET;
+const MPP_ILLEGAL: u64 = 0b10 << 11;
+const MPP: Field = (0b11 << 11, 11);
 
 /// [S]Interrupt Enable
-pub const SIE_OFFSET: u8 = 1;
-
-pub const SIE: u64 = 1 << SIE_OFFSET;
+const SIE: Field = (1 << 1, 1);
 
 /// [S]Previous Interrupt Enable
-pub const SPIE_OFFSET: u8 = 5;
-
-pub const SPIE: u64 = 1 << SPIE_OFFSET;
+const SPIE: Field = (1 << 5, 5);
 
 /// [S]Previous Privilege
-pub const SPP_OFFSET: u8 = 8;
-
-pub const SPP: u64 = 1 << SPP_OFFSET;
+const SPP: Field = (0b11 << 8, 8);
 
 /// [U] X-LEN
-pub const UXL_OFFSET: u8 = 32;
-
 // hardwire(0b10) => 64 bit U-mode
-pub const UXL_VAL: u64 = 0b10 << UXL_OFFSET;
-
-pub const UXL: u64 = 0b11 << UXL_OFFSET;
-
-/// [S] X-LEN
-pub const SXL_OFFSET: u8 = 34;
+const UXL_VAL: u64 = 0b10 << 32;
+const UXL: Field = (0b11 << 32, 32);
 
 // hardwire(0b10) => 64 bit S-mode
-pub const SXL_VAL: u64 = 0b10 << SXL_OFFSET;
-
-pub const SXL: u64 = 0b11 << SXL_OFFSET;
+const SXL_VAL: u64 = 0b10 << 34;
+const SXL: Field = (0b11 << 34, 34);
 
 /*
 Floating-Point Status.
@@ -53,36 +38,36 @@ Floating-Point Status.
    - Clean (2)
    - Dirty (3)
  */
-pub const FS_OFFSET: u64 = 13;
-
-pub const FS_OFF: u64 = 0;
-
-pub const FS_INITIAL: u64 = 0b01 << FS_OFFSET;
-
-pub const FS_CLEAN: u64 = 0b10 << FS_OFFSET;
-
-pub const FS_DIRTY: u64 = 0b11 << FS_OFFSET;
-
-pub const FS: u64 = 0b11 << FS_OFFSET;
+const FS_OFF: u64 = 0;
+const FS_INITIAL: u64 = 0b01 << 13;
+const FS_CLEAN: u64 = 0b10 << 13;
+const FS_DIRTY: u64 = 0b11 << 13;
+const FS: Field = (0b11 << 13, 13);
 
 // User-Mode extendsion status
-pub const XS_OFFSET: u8 = 15;
+const XS: Field = (0b11 << 15, 15);
 
-pub const XS: u64 = 0b11 << XS_OFFSET;
+const SD: Field = (1 << 63, 63);
 
-pub const SD_OFFSET: u8 = 63;
+const MPRV: Field = (1 << 17, 17);
 
-pub const SD: u64 = 1 << SD_OFFSET;
+const SUM: Field = (1 << 18, 18);
 
-pub const WRITEABLE_S_MODE: u64 = SIE | SPIE | SPP | FS;
+const MXR: Field = (1 << 19, 19);
 
-pub const READABLE_S_MODE: u64 = WRITEABLE_S_MODE | UXL;
+const TVM: Field = (1 << 20, 20);
 
-pub const WRITEABLE_M_MODE_KEEP_MPP: u64 = WRITEABLE_S_MODE | MIE | MPIE;
+const TW: Field = (1 << 21, 21);
 
-pub const WRITEABLE_M_MODE: u64 = WRITEABLE_M_MODE_KEEP_MPP | MPP;
+const TSR: Field = (1 << 22, 22);
 
-pub const READABLE_M_MODE: u64 = WRITEABLE_M_MODE | SXL | UXL;
+pub const WRITEABLE_S_MODE: u64 = SIE.0 | SPIE.0 | SPP.0 | FS.0 | SUM.0 | MXR.0;
+pub const READABLE_S_MODE: u64 = WRITEABLE_S_MODE | UXL.0;
+
+pub const WRITEABLE_M_MODE_KEEP_MPP: u64 =
+    WRITEABLE_S_MODE | MIE.0 | MPIE.0 | MPRV.0 | TVM.0 | TW.0 | TSR.0;
+pub const WRITEABLE_M_MODE: u64 = WRITEABLE_M_MODE_KEEP_MPP | MPP.0;
+pub const READABLE_M_MODE: u64 = WRITEABLE_M_MODE | SXL.0 | UXL.0;
 
 pub struct Mstatus(u64);
 
@@ -93,9 +78,19 @@ impl Default for Mstatus {
     }
 }
 
+impl Flag for Mstatus {
+    fn get(&self) -> u64 {
+        self.0
+    }
+
+    fn set(&mut self, val: u64) {
+        self.0 = val;
+    }
+}
+
 impl Mstatus {
     pub fn write_mstatus(&mut self, val: u64) {
-        let mask = if val & MPP == MPP_ILLEGAL {
+        let mask = if val & MPP.0 == MPP_ILLEGAL {
             WRITEABLE_M_MODE_KEEP_MPP
         } else {
             WRITEABLE_M_MODE
@@ -105,8 +100,8 @@ impl Mstatus {
 
     pub fn read_mstatus(&self) -> u64 {
         let mut val = self.0 & READABLE_M_MODE;
-        if self.0 & FS == FS_DIRTY {
-            val |= SD;
+        if self.0 & FS.0 == FS_DIRTY {
+            val |= SD.0;
         }
         val
     }
@@ -117,17 +112,69 @@ impl Mstatus {
 
     pub fn read_sstatus(&self) -> u64 {
         let mut val = self.0 & READABLE_S_MODE;
-        if self.0 & FS == FS_DIRTY {
-            val |= SD;
+        if self.0 & FS.0 == FS_DIRTY {
+            val |= SD.0;
         }
         val
     }
 
     pub fn is_fp_enabled(&self) -> bool {
-        self.0 & FS != FS_OFF
+        self.0 & FS.0 != FS_OFF
     }
 
     pub fn set_fp_dirty(&mut self) {
-        self.0 = (self.0 & !FS) | FS_DIRTY;
+        self.0 = (self.0 & !FS.0) | FS_DIRTY;
+    }
+
+    pub fn strap(&mut self, mode: Mode) {
+        // save spp <- mode
+        self.set_field(SPP, mode as u64);
+        // save spie <- sie
+        self.copy_field(SPIE, SIE);
+        // sie <- 0
+        self.clear_field(SIE);
+    }
+
+    pub fn sret(&mut self) -> Mode {
+        let spp = self.get_field(SPP) as u8;
+        let prev_mode = Mode::from(spp);
+        // sie <- spie
+        self.copy_field(SIE, SPIE);
+        // spie <- 1
+        self.set_field(SPIE, 1);
+        // spp = user
+        self.set_field(SPP, Mode::User as u64);
+        if prev_mode != Mode::Machine {
+            self.clear_field(MPRV);
+        }
+        prev_mode
+    }
+
+    pub fn mtrap(&mut self, mode: Mode) {
+        // save mpp <- mode
+        self.set_field(MPP, mode as u64);
+        // mpie <- mie
+        self.copy_field(MPIE, MIE);
+        // mie <- 0
+        self.clear_field(MIE);
+    }
+
+    pub fn mret(&mut self) -> Mode {
+        let mpp = self.get_field(MPP) as u8;
+        let prev_mode = Mode::from(mpp);
+        // sie <- spie
+        self.copy_field(MIE, MPIE);
+        // spie <- 1
+        self.set_field(MPIE, 1);
+        // mpp = user
+        self.set_field(MPP, Mode::User as u64);
+        if prev_mode != Mode::Machine {
+            self.clear_field(MPRV);
+        }
+        prev_mode
+    }
+
+    pub fn get_tsr(&self) -> u64 {
+        self.get_field(TSR)
     }
 }

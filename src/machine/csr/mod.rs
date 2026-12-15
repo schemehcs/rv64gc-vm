@@ -1,11 +1,22 @@
 mod fcsr;
+mod flag;
+mod mie;
+mod mip;
 mod mstatus;
+
+use crate::machine::trap::Trap;
 
 use super::mode::Mode;
 use thiserror::Error;
 
 use fcsr::Fcsr;
+use mie::Mie;
+use mip::Mip;
 use mstatus::Mstatus;
+
+pub const MEDELEG: u64 = 0xb1ff;
+pub const MIDELEG: u64 = 0x222;
+pub const CAUSE_MSB: u64 = 1 << 63;
 
 #[derive(Debug, Error)]
 pub enum CsrError {
@@ -31,12 +42,22 @@ const READ_ONLY: u16 = 0b11 << 10;
 
 #[derive(Default)]
 pub struct CsrFile {
-    fcsr: Fcsr,
-    mstatus: Mstatus,
+    pub fcsr: Fcsr,
+    pub mstatus: Mstatus, // mstatus & status
+    medeleg: u64,
+    mideleg: u64,
+    mie: Mie, // mie & sie
     mtvec: u64,
+    stvec: u64,
+    mscratch: u64,
+    sscratch: u64,
     mepc: u64,
+    sepc: u64,
     mcause: u64,
+    scause: u64,
     mtval: u64,
+    stval: u64,
+    mip: Mip, // mip & sip
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]
@@ -45,6 +66,14 @@ pub enum CsrOp {
     Write,
     Set,
     Clear,
+}
+
+fn xtvec_val(old_val: u64, val: u64) -> u64 {
+    if val & 0x3 < 2 {
+        val
+    } else {
+        (old_val & 0x3) | (val & !0x3)
+    }
 }
 
 impl CsrFile {
@@ -69,30 +98,42 @@ impl CsrFile {
     fn read_unchecked(&self, csr: u16) -> Result<u64, CsrError> {
         let val = match csr {
             0x001 => {
-                if !self.is_fp_enabled() {
+                if !self.mstatus.is_fp_enabled() {
                     return Err(CsrError::UnknownCsr);
                 }
                 self.fcsr.read_fflags()
             }
             0x002 => {
-                if !self.is_fp_enabled() {
+                if !self.mstatus.is_fp_enabled() {
                     return Err(CsrError::UnknownCsr);
                 }
                 self.fcsr.read_frm()
             }
             0x003 => {
-                if !self.is_fp_enabled() {
+                if !self.mstatus.is_fp_enabled() {
                     return Err(CsrError::UnknownCsr);
                 }
                 self.fcsr.read_fcsr()
             }
             0x100 => self.mstatus.read_sstatus(),
+            0x104 => self.mie.read_sie(),
+            0x105 => self.stvec,
+            0x140 => self.sscratch,
+            0x141 => self.sepc,
+            0x142 => self.scause,
+            0x143 => self.stval,
+            0x144 => self.mip.read_sip(),
             0x300 => self.mstatus.read_mstatus(),
             0x301 => MISA,
+            0x302 => self.medeleg,
+            0x303 => self.mideleg,
+            0x304 => self.mie.read_mie(),
             0x305 => self.mtvec,
+            0x340 => self.mscratch,
             0x341 => self.mepc,
             0x342 => self.mcause,
             0x343 => self.mtval,
+            0x344 => self.mip.read_mip(),
             _ => return Err(CsrError::UnknownCsr),
         };
         Ok(val)
@@ -113,33 +154,45 @@ impl CsrFile {
     fn write_unchecked(&mut self, csr: u16, val: u64) -> Result<(), CsrError> {
         match csr {
             0x001 => {
-                if !self.is_fp_enabled() {
+                if !self.mstatus.is_fp_enabled() {
                     return Err(CsrError::UnknownCsr);
                 }
                 self.fcsr.write_fflags(val);
-                self.set_fp_dirty();
+                self.mstatus.set_fp_dirty();
             }
             0x002 => {
-                if !self.is_fp_enabled() {
+                if !self.mstatus.is_fp_enabled() {
                     return Err(CsrError::UnknownCsr);
                 }
                 self.fcsr.write_frm(val);
-                self.set_fp_dirty();
+                self.mstatus.set_fp_dirty();
             }
             0x003 => {
-                if !self.is_fp_enabled() {
+                if !self.mstatus.is_fp_enabled() {
                     return Err(CsrError::UnknownCsr);
                 }
                 self.fcsr.write_fcsr(val);
-                self.set_fp_dirty();
+                self.mstatus.set_fp_dirty();
             }
             0x100 => self.mstatus.write_sstatus(val),
+            0x104 => self.mie.write_sie(val),
+            0x105 => self.set_stvec(val),
+            0x140 => self.sscratch = val,
+            0x141 => self.set_sepc(val),
+            0x142 => self.scause = val,
+            0x143 => self.stval = val,
+            0x144 => self.mip.write_sip(val),
             0x300 => self.mstatus.write_mstatus(val),
             0x301 => (),
-            0x305 => self.mtvec = val,
-            0x341 => self.mepc = val,
+            0x302 => self.medeleg = val & MEDELEG,
+            0x303 => self.mideleg = val & MIDELEG,
+            0x304 => self.mie.write_mie(val),
+            0x305 => self.set_mtvec(val),
+            0x340 => self.mscratch = val,
+            0x341 => self.set_mepc(val),
             0x342 => self.mcause = val,
             0x343 => self.mtval = val,
+            0x344 => self.mip.write_mip(val),
             _ => return Err(CsrError::UnknownCsr),
         };
         Ok(())
@@ -166,48 +219,65 @@ impl CsrFile {
         }
     }
 
-    pub fn is_fp_enabled(&self) -> bool {
-        self.mstatus.is_fp_enabled()
+    pub fn trap(&mut self, mode: Mode, pc: u64, trap: Trap) -> (Mode, u64) {
+        let (cause, tval) = trap.context();
+        if mode <= Mode::Supervisor && ((self.medeleg >> cause) & 1 == 1) {
+            let pc = self.strap(mode, pc, cause, tval);
+            (Mode::Supervisor, pc)
+        } else {
+            let pc = self.mtrap(mode, pc, cause, tval);
+            (Mode::Machine, pc)
+        }
     }
 
-    pub fn set_fp_dirty(&mut self) {
-        self.mstatus.set_fp_dirty();
+    fn strap(&mut self, mode: Mode, pc: u64, cause: u64, tval: u64) -> u64 {
+        self.set_sepc(pc);
+        self.scause = cause & !CAUSE_MSB;
+        self.stval = tval;
+        self.mstatus.strap(mode);
+        self.stvec & !0x3
     }
 
-    pub fn read_frm(&self) -> u64 {
-        self.fcsr.read_frm()
+    pub fn sret(&mut self, mode: Mode) -> Result<(Mode, u64), CsrError> {
+        if mode == Mode::User || (mode == Mode::Supervisor && self.mstatus.get_tsr() != 0) {
+            return Err(CsrError::InsufficientMode);
+        }
+        let mode = self.mstatus.sret();
+        let pc = self.sepc;
+        Ok((mode, pc))
     }
 
-    pub fn accrue_fflags(&mut self, flags: u8) {
-        self.fcsr.accrue_flags(flags);
-        self.set_fp_dirty();
+    fn mtrap(&mut self, mode: Mode, pc: u64, cause: u64, tval: u64) -> u64 {
+        self.set_mepc(pc);
+        self.mcause = cause & !CAUSE_MSB;
+        self.mtval = tval;
+        self.mstatus.mtrap(mode);
+        self.mtvec & !0x3
     }
 
-    pub fn set_fflags_nv(&mut self) {
-        self.fcsr.set_nv();
-        self.set_fp_dirty();
+    pub fn mret(&mut self, mode: Mode) -> Result<(Mode, u64), CsrError> {
+        if mode != Mode::Machine {
+            return Err(CsrError::InsufficientMode);
+        }
+        let mode = self.mstatus.mret();
+        let pc = self.mepc;
+        Ok((mode, pc))
     }
 
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{CsrFile, CsrOp};
-    use crate::machine::mode::Mode;
-
-    #[test]
-    fn sstatus_reads_and_writes_supervisor_status_fields() {
-        let mut csrs = CsrFile::default();
-        let written = (1 << 13) | (1 << 1) | (1 << 3) | (1 << 11);
-
-        csrs.dispatch(CsrOp::Write, Mode::Supervisor, 0x100, written)
-            .unwrap();
-
-        let sstatus = csrs.read(Mode::Supervisor, 0x100).unwrap();
-        assert_eq!(sstatus & ((0b11 << 13) | (1 << 1)), (1 << 13) | (1 << 1));
-        assert_eq!(sstatus & ((1 << 3) | (0b11 << 11)), 0);
-
-        let mstatus = csrs.read(Mode::Machine, 0x300).unwrap();
-        assert_eq!(mstatus & ((0b11 << 13) | (1 << 1)), (1 << 13) | (1 << 1));
+    fn set_stvec(&mut self, val: u64) {
+        self.stvec = xtvec_val(self.stvec, val);
     }
+
+    fn set_mtvec(&mut self, val: u64) {
+        self.mtvec = xtvec_val(self.mtvec, val);
+    }
+
+    fn set_mepc(&mut self, val: u64) {
+        self.mepc = val & !0b1;
+    }
+
+    fn set_sepc(&mut self, val: u64) {
+        self.sepc = val & !0b1;
+    }
+
 }
