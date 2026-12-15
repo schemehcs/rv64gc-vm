@@ -50,18 +50,18 @@ pub enum IrCode {
 
 impl Display for IrCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            &IrCode::Compressed(c) => write!(f, "compressed 0x{:x}", c),
-            &IrCode::Regular(r) => write!(f, "regular 0x{:x}", r),
+        match *self {
+            IrCode::Compressed(c) => write!(f, "compressed 0x{:x}", c),
+            IrCode::Regular(r) => write!(f, "regular 0x{:x}", r),
         }
     }
 }
 
 impl From<&IrCode> for u64 {
     fn from(value: &IrCode) -> Self {
-        match value {
-            &IrCode::Compressed(c_code) => c_code as u64,
-            &IrCode::Regular(r_code) => r_code as u64,
+        match *value {
+            IrCode::Compressed(c_code) => c_code as u64,
+            IrCode::Regular(r_code) => r_code as u64,
         }
     }
 }
@@ -82,9 +82,9 @@ impl TryFrom<&IrCode> for Ir {
     type Error = IrError;
     fn try_from(val: &IrCode) -> Result<Self, Self::Error> {
         use IrCode::*;
-        match val {
-            &Compressed(u16_code) => Ok(Ir::Compressed(CompressedIr::try_from(u16_code)?)),
-            &Regular(u32_code) => Ok(Ir::Regular(RegularIr::try_from(u32_code)?)),
+        match *val {
+            Compressed(u16_code) => Ok(Ir::Compressed(CompressedIr::try_from(u16_code)?)),
+            Regular(u32_code) => Ok(Ir::Regular(RegularIr::try_from(u32_code)?)),
         }
     }
 }

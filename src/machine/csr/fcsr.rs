@@ -19,13 +19,8 @@ pub const FRM: u64 = 0x7 << FRM_OFFSET;
 
 pub const FCSR: u64 = FFLAGS | FRM;
 
+#[derive(Default)]
 pub struct Fcsr(u64);
-
-impl Default for Fcsr {
-    fn default() -> Self {
-        Fcsr(0)
-    }
-}
 
 impl Fcsr {
     pub fn write_fflags(&mut self, val: u64) {

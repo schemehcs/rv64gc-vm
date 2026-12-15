@@ -471,7 +471,7 @@ impl TryFrom<u16> for CompressedIr {
                             let CisFmt { rd, imm, .. } = val.into();
                             Shr {
                                 typ: ShrType::Logical,
-                                rd: rd,
+                                rd,
                                 imm,
                             }
                         }
@@ -479,7 +479,7 @@ impl TryFrom<u16> for CompressedIr {
                             let CisFmt { rd, imm, .. } = val.into();
                             Shr {
                                 typ: ShrType::Arith,
-                                rd: rd,
+                                rd,
                                 imm,
                             }
                         }

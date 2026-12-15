@@ -6,11 +6,11 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum FpError {
     #[error("illegal instruction {0:x}")]
-    IllegalInstruction(u32),
+    Instruction(u32),
     #[error("illegal rounding mode {0:x}")]
-    IllegalRoundingMode(u8),
+    RoundingMode(u8),
     #[error("illegal precision {0:x}")]
-    IllegalPrecision(u8),
+    Precision(u8),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]
@@ -25,7 +25,7 @@ impl TryFrom<u8> for FpWidth {
         let width = match val {
             0 => FpWidth::Single,
             1 => FpWidth::Double,
-            _ => return Err(FpError::IllegalPrecision(val)),
+            _ => return Err(FpError::Precision(val)),
         };
         Ok(width)
     }
@@ -67,7 +67,7 @@ impl TryFrom<u8> for FpRoundingMode {
             3 => Rup,
             4 => Rmm,
             7 => Dyn,
-            _ => return Err(FpError::IllegalRoundingMode(val)),
+            _ => return Err(FpError::RoundingMode(val)),
         };
         Ok(mode)
     }
@@ -215,17 +215,17 @@ impl TryFrom<u32> for FpIr {
                 match funct3 {
                     0x2 => Load {
                         width: FpWidth::Single,
-                        rd: rd,
-                        imm: imm,
+                        rd,
+                        imm,
                         rs1,
                     },
                     0x3 => Load {
                         width: FpWidth::Double,
-                        rd: rd,
-                        imm: imm,
+                        rd,
+                        imm,
                         rs1,
                     },
-                    _ => return Err(FpError::IllegalInstruction(val)),
+                    _ => return Err(FpError::Instruction(val)),
                 }
             }
             0x27 => {
@@ -248,7 +248,7 @@ impl TryFrom<u32> for FpIr {
                         imm,
                         rs1,
                     },
-                    _ => return Err(FpError::IllegalInstruction(val)),
+                    _ => return Err(FpError::Instruction(val)),
                 }
             }
             0x43 => {
@@ -392,7 +392,7 @@ impl TryFrom<u32> for FpIr {
                     }
                     0x0b => {
                         if rs2 != 0 {
-                            return Err(FpError::IllegalInstruction(val));
+                            return Err(FpError::Instruction(val));
                         }
                         let rm = FpRoundingMode::try_from(funct3)?;
                         Arith {
@@ -426,7 +426,7 @@ impl TryFrom<u32> for FpIr {
                             rs1,
                             rs2,
                         },
-                        _ => return Err(FpError::IllegalInstruction(val)),
+                        _ => return Err(FpError::Instruction(val)),
                     },
                     0x05 => match funct3 {
                         0x0 => Min {
@@ -441,12 +441,12 @@ impl TryFrom<u32> for FpIr {
                             rs1,
                             rs2,
                         },
-                        _ => return Err(FpError::IllegalInstruction(val)),
+                        _ => return Err(FpError::Instruction(val)),
                     },
                     0x08 => match fmt {
                         0x00 => {
                             if rs2 != 0x1 {
-                                return Err(FpError::IllegalInstruction(val));
+                                return Err(FpError::Instruction(val));
                             }
                             let rm = FpRoundingMode::try_from(funct3)?;
                             Cvt {
@@ -460,7 +460,7 @@ impl TryFrom<u32> for FpIr {
                         }
                         0x01 => {
                             if rs2 != 0 {
-                                return Err(FpError::IllegalInstruction(val));
+                                return Err(FpError::Instruction(val));
                             }
                             let rm = FpRoundingMode::try_from(funct3)?;
                             Cvt {
@@ -472,14 +472,14 @@ impl TryFrom<u32> for FpIr {
                                 rm,
                             }
                         }
-                        _ => return Err(FpError::IllegalInstruction(val)),
+                        _ => return Err(FpError::Instruction(val)),
                     },
                     0x14 => {
                         let op = match funct3 {
                             0x0 => FpCmpOp::Le,
                             0x1 => FpCmpOp::Lt,
                             0x2 => FpCmpOp::Eq,
-                            _ => return Err(FpError::IllegalInstruction(val)),
+                            _ => return Err(FpError::Instruction(val)),
                         };
                         Cmp {
                             op,
@@ -511,7 +511,7 @@ impl TryFrom<u32> for FpIr {
                                 sign: Sign::Unsigned,
                                 fp_width: width,
                             },
-                            _ => return Err(FpError::IllegalInstruction(val)),
+                            _ => return Err(FpError::Instruction(val)),
                         };
                         let rm = FpRoundingMode::try_from(funct3)?;
                         Cvt { typ, rd, rs1, rm }
@@ -538,14 +538,14 @@ impl TryFrom<u32> for FpIr {
                                 ir_width: IrWidth::Double,
                                 sign: Sign::Unsigned,
                             },
-                            _ => return Err(FpError::IllegalInstruction(val)),
+                            _ => return Err(FpError::Instruction(val)),
                         };
                         let rm = FpRoundingMode::try_from(funct3)?;
                         Cvt { typ, rd, rs1, rm }
                     }
                     0x1c => {
                         if rs2 != 0 {
-                            return Err(FpError::IllegalInstruction(val));
+                            return Err(FpError::Instruction(val));
                         }
                         match funct3 {
                             0x0 => Mov {
@@ -555,12 +555,12 @@ impl TryFrom<u32> for FpIr {
                                 rs1,
                             },
                             0x1 => Class { rd, width, rs1 },
-                            _ => return Err(FpError::IllegalInstruction(val)),
+                            _ => return Err(FpError::Instruction(val)),
                         }
                     }
                     0x1e => {
                         if rs2 != 0 || funct3 != 0 {
-                            return Err(FpError::IllegalInstruction(val));
+                            return Err(FpError::Instruction(val));
                         }
                         Mov {
                             typ: FpMovType::IntToFp,
@@ -569,10 +569,10 @@ impl TryFrom<u32> for FpIr {
                             rs1,
                         }
                     }
-                    _ => return Err(FpError::IllegalInstruction(val)),
+                    _ => return Err(FpError::Instruction(val)),
                 }
             }
-            _ => return Err(FpError::IllegalInstruction(val)),
+            _ => return Err(FpError::Instruction(val)),
         };
         Ok(ir)
     }

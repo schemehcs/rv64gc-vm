@@ -490,7 +490,7 @@ impl Machine {
     fn store_val(
         &mut self,
         addr: u64,
-        cap: &Cap,
+        cap: Cap,
         alignment: Alignment,
     ) -> Result<(), ExecutionCond> {
         if self
@@ -500,7 +500,7 @@ impl Machine {
             self.clear_reservation();
         }
         self.memory
-            .store(addr, &cap, alignment)
+            .store(addr, cap, alignment)
             .map_err(Self::map_store_error)
     }
 
@@ -518,7 +518,7 @@ impl Machine {
             MemWidth::Word => Cap::Word(raw as u32),
             MemWidth::Double => Cap::Double(raw),
         };
-        self.store_val(addr, &cap, alignment)
+        self.store_val(addr, cap, alignment)
     }
 
     fn store_conditional(
@@ -613,7 +613,7 @@ impl Machine {
                         Sign::Unsigned => old_val.max(rs2_val),
                     },
                 };
-                self.store_val(addr, &Cap::Word(new_val), Alignment::None)?;
+                self.store_val(addr, Cap::Word(new_val), Alignment::None)?;
                 self.register.write_word(rd, old_val as i32);
             }
             IrWidth::Double => {
@@ -644,7 +644,7 @@ impl Machine {
                         Sign::Unsigned => old_val.max(rs2_val),
                     },
                 };
-                self.store_val(addr, &Cap::Double(new_val), Alignment::None)?;
+                self.store_val(addr, Cap::Double(new_val), Alignment::None)?;
                 self.register.write_unsigned(rd, old_val);
             }
         }
@@ -652,16 +652,16 @@ impl Machine {
     }
 
     fn execute_atom_ir(&mut self, atom_ir: &AtomIr) -> Result<(), ExecutionCond> {
-        match atom_ir {
-            &AtomIr::Lr { width, rd, rs1, .. } => self.load_reserved(width, rd, rs1),
-            &AtomIr::Sc {
+        match *atom_ir {
+            AtomIr::Lr { width, rd, rs1, .. } => self.load_reserved(width, rd, rs1),
+            AtomIr::Sc {
                 width,
                 rd,
                 rs1,
                 rs2,
                 ..
             } => self.store_conditional(width, rd, rs2, rs1),
-            &AtomIr::Amo {
+            AtomIr::Amo {
                 op,
                 width,
                 sign,
@@ -712,14 +712,12 @@ impl Machine {
     fn fp_store(&mut self, width: FpWidth, rs2: u8, addr: u64) -> Result<(), ExecutionCond> {
         match width {
             FpWidth::Single => {
-                let sbits = self.fp_register.read_bits(rs2) as u32;
-                let cap = Cap::Word(sbits);
-                self.store_val(addr, &cap, Alignment::None)
+                let bits = self.fp_register.read_bits(rs2) as u32;
+                self.store_val(addr, Cap::Word(bits), Alignment::None)
             }
             FpWidth::Double => {
                 let bits = self.fp_register.read_bits(rs2);
-                let cap = Cap::Double(bits);
-                self.store_val(addr, &cap, Alignment::None)
+                self.store_val(addr, Cap::Double(bits), Alignment::None)
             }
         }
     }
@@ -743,6 +741,7 @@ impl Machine {
         Ok(mode)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn fp_fused(
         &mut self,
         op: FpFusedOp,
@@ -1224,20 +1223,20 @@ impl Machine {
 
     fn execute_fp_ir(&mut self, fp_ir: &FpIr) -> Result<(), ExecutionCond> {
         use FpIr::*;
-        match fp_ir {
-            &Load {
+        match *fp_ir {
+            Load {
                 width,
                 rd,
                 imm,
                 rs1,
             } => self.fp_load(width, rd, self.effective_addr(&imm, rs1)),
-            &Store {
+            Store {
                 width,
                 rs2,
                 imm,
                 rs1,
             } => self.fp_store(width, rs2, self.effective_addr(&imm, rs1)),
-            &Fused {
+            Fused {
                 op,
                 width,
                 rd,
@@ -1246,7 +1245,7 @@ impl Machine {
                 rs3,
                 rm,
             } => self.fp_fused(op, width, rd, rs1, rs2, rs3, rm),
-            &Arith {
+            Arith {
                 op,
                 width,
                 rd,
@@ -1254,40 +1253,40 @@ impl Machine {
                 rs2,
                 rm,
             } => self.fp_arith(op, width, rd, rs1, rs2, rm),
-            &SgnJ {
+            SgnJ {
                 op,
                 width,
                 rd,
                 rs1,
                 rs2,
             } => self.fp_sgnj(op, width, rd, rs1, rs2),
-            &Min {
+            Min {
                 width,
                 rd,
                 rs1,
                 rs2,
             } => self.fp_min(width, rd, rs1, rs2),
-            &Max {
+            Max {
                 width,
                 rd,
                 rs1,
                 rs2,
             } => self.fp_max(width, rd, rs1, rs2),
-            &Cmp {
+            Cmp {
                 op,
                 rd,
                 width,
                 rs1,
                 rs2,
             } => self.fp_cmp(op, rd, width, rs1, rs2),
-            &Cvt { typ, rd, rs1, rm } => self.fp_cvt(typ, rd, rs1, rm),
-            &Mov {
+            Cvt { typ, rd, rs1, rm } => self.fp_cvt(typ, rd, rs1, rm),
+            Mov {
                 typ,
                 width,
                 rd,
                 rs1,
             } => self.fp_mov(typ, width, rd, rs1),
-            &Class { rd, width, rs1 } => self.fp_class(rd, width, rs1),
+            Class { rd, width, rs1 } => self.fp_class(rd, width, rs1),
         }
     }
 
@@ -1390,8 +1389,8 @@ impl Machine {
                     }
                     &Ecall => return Err(ExecutionCond::EnvironmentCall),
                     &Ebreak => return Err(ExecutionCond::Breakpoint),
-                    &Sret => return Ok(self.sret()?),
-                    &Mret => return Ok(self.mret()?),
+                    &Sret => return self.sret(),
+                    &Mret => return self.mret(),
                     &Fence | &FenceI => (),
                     &Csr { op, rd, var, csr } => {
                         let old_val = self
@@ -1411,39 +1410,39 @@ impl Machine {
             }
             Ir::Compressed(compressed_ir) => {
                 use ir::CompressedIr::*;
-                match compressed_ir {
-                    &Addi4spn { rd, imm } => {
+                match *compressed_ir {
+                    Addi4spn { rd, imm } => {
                         self.add(IrWidth::Double, Sign::Unsigned, rd, 2, Var::Imm(imm))
                     }
-                    &Fld { rd, imm, rs1 } => {
+                    Fld { rd, imm, rs1 } => {
                         if !self.csr.mstatus.is_fp_enabled() {
                             return Err(ExecutionCond::FpError);
                         }
                         let addr = self.effective_addr(&imm, rs1);
                         self.fp_load(FpWidth::Double, rd, addr)?;
                     }
-                    &Fldsp { rd, imm } => {
+                    Fldsp { rd, imm } => {
                         if !self.csr.mstatus.is_fp_enabled() {
                             return Err(ExecutionCond::FpError);
                         }
                         let addr = self.effective_addr(&imm, 2);
                         self.fp_load(FpWidth::Double, rd, addr)?;
                     }
-                    &Fsd { rs2, imm, rs1 } => {
+                    Fsd { rs2, imm, rs1 } => {
                         if !self.csr.mstatus.is_fp_enabled() {
                             return Err(ExecutionCond::FpError);
                         }
                         let addr = self.effective_addr(&imm, rs1);
                         self.fp_store(FpWidth::Double, rs2, addr)?;
                     }
-                    &Fsdsp { rs2, imm } => {
+                    Fsdsp { rs2, imm } => {
                         if !self.csr.mstatus.is_fp_enabled() {
                             return Err(ExecutionCond::FpError);
                         }
                         let addr = self.effective_addr(&imm, 2);
                         self.fp_store(FpWidth::Double, rs2, addr)?;
                     }
-                    &Load {
+                    Load {
                         width,
                         rd,
                         imm,
@@ -1455,48 +1454,48 @@ impl Machine {
                         self.effective_addr(&imm, rs1),
                         Alignment::None,
                     )?,
-                    &Store {
+                    Store {
                         width,
                         rs2,
                         imm,
                         rs1,
                     } => self.store(width, rs2, self.effective_addr(&imm, rs1), Alignment::None)?,
-                    &Add { width, rd, var } => self.add(width, Sign::Signed, rd, rd, var),
-                    &Li { rd, imm } => self.li(rd, &imm),
-                    &Addi16sp { imm } => {
+                    Add { width, rd, var } => self.add(width, Sign::Signed, rd, rd, var),
+                    Li { rd, imm } => self.li(rd, &imm),
+                    Addi16sp { imm } => {
                         self.add(IrWidth::Double, Sign::Signed, 2, 2, Var::Imm(imm))
                     }
-                    &Lui { rd, imm } => self.li(rd, &imm),
-                    &Shr { typ, rd, imm } => self.shr(typ, IrWidth::Double, rd, rd, Var::Imm(imm)),
-                    &Shl { rd, imm } => self.shl(IrWidth::Double, rd, rd, Var::Imm(imm)),
-                    &Sub { width, rd, rs2 } => self.sub(width, rd, rd, rs2),
-                    &Xor { rd, rs2 } => self.xor(rd, rd, Var::Reg(rs2)),
-                    &Or { rd, rs2 } => self.or(rd, rd, Var::Reg(rs2)),
-                    &And { rd, var } => self.and(rd, rd, var),
-                    &J { imm } => return Ok(self.jump_pc(i64::from(&imm))),
-                    &Beqz { rs1, imm } => {
+                    Lui { rd, imm } => self.li(rd, &imm),
+                    Shr { typ, rd, imm } => self.shr(typ, IrWidth::Double, rd, rd, Var::Imm(imm)),
+                    Shl { rd, imm } => self.shl(IrWidth::Double, rd, rd, Var::Imm(imm)),
+                    Sub { width, rd, rs2 } => self.sub(width, rd, rd, rs2),
+                    Xor { rd, rs2 } => self.xor(rd, rd, Var::Reg(rs2)),
+                    Or { rd, rs2 } => self.or(rd, rd, Var::Reg(rs2)),
+                    And { rd, var } => self.and(rd, rd, var),
+                    J { imm } => return Ok(self.jump_pc(i64::from(&imm))),
+                    Beqz { rs1, imm } => {
                         if let Some(target) = self.branch(Sign::Unsigned, Cmp::Eq, rs1, 0, &imm) {
                             return Ok(target);
                         }
                     }
-                    &Bnez { rs1, imm } => {
+                    Bnez { rs1, imm } => {
                         if let Some(target) = self.branch(Sign::Unsigned, Cmp::Ne, rs1, 0, &imm) {
                             return Ok(target);
                         }
                     }
-                    &Jr { rs1 } => return Ok(self.jalr(0, &Imm::zero(), rs1, compressed_ir.len())),
-                    &Jalr { rs1 } => {
+                    Jr { rs1 } => return Ok(self.jalr(0, &Imm::zero(), rs1, compressed_ir.len())),
+                    Jalr { rs1 } => {
                         return Ok(self.jalr(1, &Imm::zero(), rs1, compressed_ir.len()));
                     }
-                    &Mv { rd, rs2 } => self.register.mov(rd, rs2),
-                    &Ebreak => return Err(ExecutionCond::Breakpoint),
-                    &Swsp { rs2, imm } => self.store(
+                    Mv { rd, rs2 } => self.register.mov(rd, rs2),
+                    Ebreak => return Err(ExecutionCond::Breakpoint),
+                    Swsp { rs2, imm } => self.store(
                         MemWidth::Word,
                         rs2,
                         self.effective_addr(&imm, 2),
                         Alignment::None,
                     )?,
-                    &Sdsp { rs2, imm } => self.store(
+                    Sdsp { rs2, imm } => self.store(
                         MemWidth::Double,
                         rs2,
                         self.effective_addr(&imm, 2),
@@ -1529,13 +1528,13 @@ impl Machine {
     fn load_ir_code(&self, addr: u64) -> Result<IrCode, LoadError> {
         let low_byte = self.memory.load_u8(addr, Alignment::Custom(2))?;
         if low_byte & 0b11 == 0b11 {
-            return Ok(IrCode::Regular(
+            Ok(IrCode::Regular(
                 self.memory.load_u32(addr, Alignment::None)?,
-            ));
+            ))
         } else {
-            return Ok(IrCode::Compressed(
+            Ok(IrCode::Compressed(
                 self.memory.load_u16(addr, Alignment::None)?,
-            ));
+            ))
         }
     }
 

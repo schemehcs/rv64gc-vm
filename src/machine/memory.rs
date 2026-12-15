@@ -47,7 +47,7 @@ impl From<&IrWidth> for MemWidth {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Cap {
     Byte(u8),
     Half(u16),
@@ -75,33 +75,33 @@ pub enum Alignment {
 
 impl From<&Cap> for u32 {
     fn from(val: &Cap) -> Self {
-        match val {
-            &Cap::Byte(byte) => byte as u32,
-            &Cap::Half(half) => half as u32,
-            &Cap::Word(word) => word,
-            &Cap::Double(double) => double as u32,
+        match *val {
+            Cap::Byte(byte) => byte as u32,
+            Cap::Half(half) => half as u32,
+            Cap::Word(word) => word,
+            Cap::Double(double) => double as u32,
         }
     }
 }
 
 impl From<&Cap> for i64 {
     fn from(val: &Cap) -> Self {
-        match val {
-            &Cap::Byte(byte) => byte as i8 as i64,
-            &Cap::Half(half) => half as i16 as i64,
-            &Cap::Word(word) => word as i32 as i64,
-            &Cap::Double(double) => double as i64,
+        match *val {
+            Cap::Byte(byte) => byte as i8 as i64,
+            Cap::Half(half) => half as i16 as i64,
+            Cap::Word(word) => word as i32 as i64,
+            Cap::Double(double) => double as i64,
         }
     }
 }
 
 impl From<&Cap> for u64 {
     fn from(val: &Cap) -> Self {
-        match val {
-            &Cap::Byte(byte) => byte as u64,
-            &Cap::Half(half) => half as u64,
-            &Cap::Word(word) => word as u64,
-            &Cap::Double(double) => double,
+        match *val {
+            Cap::Byte(byte) => byte as u64,
+            Cap::Half(half) => half as u64,
+            Cap::Word(word) => word as u64,
+            Cap::Double(double) => double,
         }
     }
 }
@@ -117,10 +117,10 @@ impl Memory {
                 if len == 0 {
                     true
                 } else {
-                    addr % (len as u64) == 0
+                    addr.is_multiple_of(len)
                 }
             }
-            Alignment::Custom(c_len) => addr % c_len == 0,
+            Alignment::Custom(c_len) => addr.is_multiple_of(c_len),
             Alignment::None => true,
         }
     }
@@ -193,7 +193,7 @@ impl Memory {
         Ok(cap)
     }
 
-    pub fn store(&mut self, addr: u64, cap: &Cap, alignment: Alignment) -> Result<(), StoreError> {
+    pub fn store(&mut self, addr: u64, cap: Cap, alignment: Alignment) -> Result<(), StoreError> {
         match cap {
             Cap::Byte(byte) => self.store_slice(addr, &byte.to_le_bytes(), alignment),
             Cap::Half(half) => self.store_slice(addr, &half.to_le_bytes(), alignment),
