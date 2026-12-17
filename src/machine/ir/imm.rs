@@ -32,6 +32,10 @@ impl Imm {
         Self::from_u32(imm as u32, width)
     }
 
+    pub fn from_unsigned_u16(imm: u16) -> Self {
+        Self::from_u32(u32::from(imm), 32)
+    }
+
     pub fn from_u8(imm: u8, width: u8) -> Self {
         Self::from_u32(imm as u32, width)
     }

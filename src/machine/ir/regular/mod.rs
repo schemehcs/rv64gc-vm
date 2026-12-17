@@ -5,8 +5,8 @@ mod fp;
 use super::{Imm, IrCode, IrError, IrWidth, Sign, Var};
 use crate::machine::arith::Cmp;
 use crate::machine::arith::ShrType;
+use crate::machine::bus::BusWidth;
 use crate::machine::csr::CsrOp;
-use crate::machine::memory::MemWidth;
 
 pub use fp::{
     FpArithOp, FpCmpOp, FpCvtType, FpFusedOp, FpIr, FpMovType, FpRoundingMode, FpSgnjOp, FpWidth,
@@ -101,14 +101,14 @@ pub enum RegularIr {
         rs2: u8,
     },
     Load {
-        width: MemWidth,
+        width: BusWidth,
         sign: Sign,
         rd: u8,
         imm: Imm,
         rs1: u8,
     },
     Store {
-        width: MemWidth,
+        width: BusWidth,
         rs2: u8,
         imm: Imm,
         rs1: u8,
@@ -148,9 +148,14 @@ pub enum RegularIr {
     Ebreak,
     Sret,
     Mret,
+    Wfi,
     /// Fence memory and I/O operations
     Fence,
     FenceI,
+    SfenceVma {
+        rs1: u8,
+        rs2: u8,
+    },
     Csr {
         op: CsrOp,
         rd: u8,
@@ -203,6 +208,7 @@ impl TryFrom<u32> for RegularIr {
                     _ => return Err(IrError::InvalidIrCode(IrCode::Regular(val))),
                 }
             }
+
             // Arith - R FMT
             0x33 => {
                 let fmt::Rfmt {
@@ -543,49 +549,49 @@ impl TryFrom<u32> for RegularIr {
                 } = val.into();
                 match funct3 {
                     0x0 => Load {
-                        width: MemWidth::Byte,
+                        width: BusWidth::Byte,
                         sign: Sign::Signed,
                         rd,
                         rs1,
                         imm,
                     },
                     0x1 => Load {
-                        width: MemWidth::Half,
+                        width: BusWidth::Half,
                         sign: Sign::Signed,
                         rd,
                         rs1,
                         imm,
                     },
                     0x2 => Load {
-                        width: MemWidth::Word,
+                        width: BusWidth::Word,
                         sign: Sign::Signed,
                         rd,
                         rs1,
                         imm,
                     },
                     0x3 => Load {
-                        width: MemWidth::Double,
+                        width: BusWidth::Double,
                         sign: Sign::Signed,
                         rd,
                         rs1,
                         imm,
                     },
                     0x4 => Load {
-                        width: MemWidth::Byte,
+                        width: BusWidth::Byte,
                         sign: Sign::Unsigned,
                         rd,
                         rs1,
                         imm,
                     },
                     0x5 => Load {
-                        width: MemWidth::Half,
+                        width: BusWidth::Half,
                         sign: Sign::Unsigned,
                         rd,
                         rs1,
                         imm,
                     },
                     0x6 => Load {
-                        width: MemWidth::Word,
+                        width: BusWidth::Word,
                         sign: Sign::Unsigned,
                         rd,
                         rs1,
@@ -604,25 +610,25 @@ impl TryFrom<u32> for RegularIr {
                 } = val.into();
                 match funct3 {
                     0x0 => Store {
-                        width: MemWidth::Byte,
+                        width: BusWidth::Byte,
                         rs2,
                         imm,
                         rs1,
                     },
                     0x1 => Store {
-                        width: MemWidth::Half,
+                        width: BusWidth::Half,
                         rs2,
                         imm,
                         rs1,
                     },
                     0x2 => Store {
-                        width: MemWidth::Word,
+                        width: BusWidth::Word,
                         rs2,
                         imm,
                         rs1,
                     },
                     0x3 => Store {
-                        width: MemWidth::Double,
+                        width: BusWidth::Double,
                         rs2,
                         imm,
                         rs1,
@@ -722,14 +728,19 @@ impl TryFrom<u32> for RegularIr {
                 } = val.into();
                 match funct3 {
                     0x00 => {
-                        if rd != 0 || rs1 != 0 {
+                        if rd != 0 {
                             return Err(IrError::InvalidIrCode(IrCode::Regular(val)));
                         }
                         match csr {
-                            0x0 => Ecall,
-                            0x1 => Ebreak,
-                            0x102 => Sret,
-                            0x302 => Mret,
+                            0x0 if rs1 == 0 => Ecall,
+                            0x1 if rs1 == 0 => Ebreak,
+                            0x102 if rs1 == 0 => Sret,
+                            0x302 if rs1 == 0 => Mret,
+                            0x105 if rs1 == 0 => Wfi,
+                            0x120..=0x13f => SfenceVma {
+                                rs1,
+                                rs2: (csr & 0x1f) as u8,
+                            },
                             _ => return Err(IrError::InvalidIrCode(IrCode::Regular(val))),
                         }
                     }
@@ -798,5 +809,26 @@ impl TryFrom<u32> for RegularIr {
             _ => return Err(IrError::InvalidIrCode(IrCode::Regular(val))),
         };
         Ok(ir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_wfi() {
+        assert!(matches!(
+            RegularIr::try_from(0x1050_0073),
+            Ok(RegularIr::Wfi)
+        ));
+    }
+
+    #[test]
+    fn decodes_sfence_vma_registers() {
+        assert!(matches!(
+            RegularIr::try_from(0x1262_8073),
+            Ok(RegularIr::SfenceVma { rs1: 5, rs2: 6 })
+        ));
     }
 }

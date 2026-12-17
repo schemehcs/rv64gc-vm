@@ -15,12 +15,6 @@ pub enum Sign {
     Unsigned,
 }
 
-impl Sign {
-    pub fn is_signed(&self) -> bool {
-        matches!(self, Sign::Signed)
-    }
-}
-
 #[derive(Debug, Error)]
 pub enum IrError {
     #[error("invalid ir code {0}")]

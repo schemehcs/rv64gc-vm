@@ -3,7 +3,7 @@ mod csr;
 mod error;
 mod fp_register;
 mod ir;
-mod memory;
+mod bus;
 mod mode;
 mod register;
 mod trap;
@@ -13,46 +13,47 @@ use csr::{CsrError, CsrFile, CsrOp};
 use error::ExecutionCond;
 use fp_register::FpRegisterFile;
 use ir::{Imm, Ir, IrCode, IrError, IrWidth, Sign, Var};
-use memory::{Alignment, Cap, MemWidth, Memory};
 use mode::Mode;
 use register::RegisterFile;
 use softfloat_pure::{FPU, Float, RoundingMode, float32_t, float64_t};
 
 use crate::machine::{
-    ir::regular::{
+    bus::{Alignment, Bus, BusWidth, Device, LoadError, StoreError}, ir::regular::{
         AmoOp, AtomIr, FpArithOp, FpCmpOp, FpCvtType, FpFusedOp, FpIr, FpMovType, FpRoundingMode,
         FpSgnjOp, FpWidth,
-    },
-    memory::{LoadError, StoreError},
-    trap::Trap::{self, IllegalInstruction},
+    }, trap::Trap::{self, IllegalInstruction},
 };
 
+#[derive(Default)]
 pub struct Machine {
     mode: Mode,
     register: RegisterFile,
     fp_register: FpRegisterFile,
+    bus: Bus,
     fpu: FPU,
     csr: CsrFile,
-    memory: Memory,
     reservation: Option<(u64, u64)>,
     pc: u64,
 }
 
 impl Machine {
+    /*
     pub fn with_memory_capacity(memory_capacity: usize) -> Self {
         Self {
             mode: Mode::default(),
             register: RegisterFile::default(),
             fp_register: FpRegisterFile::default(),
+            bus: Bus::default(),
             fpu: FPU::default(),
             csr: CsrFile::default(),
-            memory: Memory::with_capacity(memory_capacity),
             reservation: None,
             pc: 0,
         }
     }
+    */
 
-    pub fn run(&mut self) {
+    pub fn run(&mut self, pc: u64) {
+        self.pc = pc;
         loop {
             let (trapped, next_pc) = match self.step() {
                 Ok(next_pc) => (false, next_pc),
@@ -82,7 +83,7 @@ impl Machine {
     }
 
     pub fn load_bin(&mut self, addr: u64, bin: &[u8]) -> Result<(), StoreError> {
-        self.memory.store_slice(addr, bin, memory::Alignment::None)
+        self.bus.store_slice(addr, bin, Alignment::None)
     }
 
     fn step(&mut self) -> Result<u64, Trap> {
@@ -108,22 +109,22 @@ impl Machine {
         Ok(())
     }
 
-    fn check_reservation_exact(&mut self, start: u64, len: u64) -> Result<bool, ()> {
+    fn check_reservation_exact(&mut self, start: u64, len: u64) -> bool {
         let end = match start.checked_add(len) {
             Some(e) => e,
-            None => return Err(()),
+            None => return false,
         };
-        Ok(self.reservation.is_some_and(|r| r == (start, end)))
+        self.reservation.is_some_and(|r| r == (start, end))
     }
 
-    fn check_reservation_intersect(&mut self, start: u64, len: u64) -> Result<bool, ()> {
+    fn check_reservation_intersect(&mut self, start: u64, len: u64) -> bool {
         let end = match start.checked_add(len) {
             Some(e) => e,
-            None => return Err(()),
+            None => return false,
         };
-        Ok(self
+        self
             .reservation
-            .is_some_and(|(rstart, rend)| start < rend && end > rstart))
+            .is_some_and(|(rstart, rend)| start < rend && end > rstart)
     }
 
     fn clear_reservation(&mut self) {
@@ -451,74 +452,107 @@ impl Machine {
         }
     }
 
-    fn load_val(
-        &mut self,
-        mem_width: MemWidth,
-        addr: u64,
-        alignment: Alignment,
-    ) -> Result<Cap, ExecutionCond> {
-        self.memory
-            .load(addr, mem_width, alignment)
-            .map_err(Self::map_load_error)
+    fn load_u8(&self, addr: u64, alignment: Alignment) -> Result<u8, ExecutionCond> {
+        self.bus.load_u8(addr, alignment).map_err(Self::map_load_error)
+    }
+
+    fn load_u16(&self, addr: u64, alignment: Alignment) -> Result<u16, ExecutionCond> {
+        self.bus.load_u16(addr, alignment).map_err(Self::map_load_error)
+    }
+
+    fn load_u32(&self, addr: u64, alignment: Alignment) -> Result<u32, ExecutionCond> {
+        self.bus.load_u32(addr, alignment).map_err(Self::map_load_error)
+    }
+
+    fn load_u64(&self, addr: u64, alignment: Alignment) -> Result<u64, ExecutionCond> {
+        self.bus.load_u64(addr, alignment).map_err(Self::map_load_error)
+    }
+
+    fn store_u8(&mut self, addr: u64, val: u8, alignment: Alignment) -> Result<(), ExecutionCond> {
+        if self.check_reservation_intersect(addr, 1) {
+            self.clear_reservation();
+        }
+        self.bus.store_u8(addr, val, alignment).map_err(Self::map_store_error)
+    }
+
+   fn store_u16(&mut self, addr: u64, val: u16, alignment: Alignment) -> Result<(), ExecutionCond> {
+        if self.check_reservation_intersect(addr, 2) {
+            self.clear_reservation();
+        }
+        self.bus.store_u16(addr, val, alignment).map_err(Self::map_store_error)
+    }
+
+    fn store_u32(&mut self, addr: u64, val: u32, alignment: Alignment) -> Result<(), ExecutionCond> {
+        if self.check_reservation_intersect(addr, 4) {
+            self.clear_reservation();
+        }
+        self.bus.store_u32(addr, val, alignment).map_err(Self::map_store_error)
+    }
+
+    fn store_u64(&mut self, addr: u64, val: u64, alignment: Alignment) -> Result<(), ExecutionCond> {
+        if self.check_reservation_intersect(addr, 8) {
+            self.clear_reservation();
+        }
+        self.bus.store_u64(addr, val, alignment).map_err(Self::map_store_error)
     }
 
     fn load(
         &mut self,
-        mem_width: MemWidth,
+        width: BusWidth,
         sign: Sign,
         rd: u8,
         addr: u64,
         alignment: Alignment,
     ) -> Result<(), ExecutionCond> {
-        let cap = self.load_val(mem_width, addr, alignment)?;
-        if sign.is_signed() {
-            self.register.write(rd, i64::from(&cap));
-        } else {
-            self.register.write_unsigned(rd, u64::from(&cap));
+        match sign {
+            Sign::Signed => {
+                let val = match width {
+                    BusWidth::Byte => 
+                        self.load_u8(addr, alignment)? as i8 as i64,
+                    BusWidth::Half => 
+                        self.load_u16(addr, alignment)? as i16 as i64,
+                    BusWidth::Word => self.load_u32(addr, alignment)? as i32 as i64,
+                    BusWidth::Double => self.load_u64(addr, alignment)? as i64,
+                };
+                self.register.write(rd, val);
+            },
+            Sign::Unsigned => {
+                let val = match width {
+                    BusWidth::Byte => 
+                        self.load_u8(addr, alignment)? as u64,
+                    BusWidth::Half => 
+                        self.load_u16(addr, alignment)? as u64,
+                    BusWidth::Word => self.load_u32(addr, alignment)? as u64,
+                    BusWidth::Double => self.load_u64(addr, alignment)?,
+                };
+                self.register.write_unsigned(rd, val);
+            }
         }
         Ok(())
     }
 
     fn load_reserved(&mut self, width: IrWidth, rd: u8, rs1: u8) -> Result<(), ExecutionCond> {
         let addr = self.register.read_unsigned(rs1);
-        let mem_width = MemWidth::from(&width);
-        self.load(mem_width, Sign::Signed, rd, addr, Alignment::DataWidth)?;
-        self.reserve(addr, mem_width.len()).unwrap(); // this won't happen
+        let bus_width = BusWidth::from(&width);
+        self.load(bus_width, Sign::Signed, rd, addr, Alignment::DataWidth)?;
+        self.reserve(addr, bus_width.len()).unwrap(); // this won't happen
         Ok(())
-    }
-
-    fn store_val(
-        &mut self,
-        addr: u64,
-        cap: Cap,
-        alignment: Alignment,
-    ) -> Result<(), ExecutionCond> {
-        if self
-            .check_reservation_intersect(addr, cap.len())
-            .map_err(|_| ExecutionCond::StoreAccessFault { addr })?
-        {
-            self.clear_reservation();
-        }
-        self.memory
-            .store(addr, cap, alignment)
-            .map_err(Self::map_store_error)
     }
 
     fn store(
         &mut self,
-        mem_width: MemWidth,
+        width: BusWidth,
         rs2: u8,
         addr: u64,
         alignment: Alignment,
     ) -> Result<(), ExecutionCond> {
         let raw = self.register.read_unsigned(rs2);
-        let cap = match mem_width {
-            MemWidth::Byte => Cap::Byte(raw as u8),
-            MemWidth::Half => Cap::Half(raw as u16),
-            MemWidth::Word => Cap::Word(raw as u32),
-            MemWidth::Double => Cap::Double(raw),
-        };
-        self.store_val(addr, cap, alignment)
+        match width {
+            BusWidth::Byte => self.store_u8(addr, raw as u8, alignment),
+            BusWidth::Half => self.store_u16(addr, raw as u16, alignment),
+            BusWidth::Word => self.store_u32(addr, raw as u32, alignment),
+            BusWidth::Double => self.store_u64(addr, raw, alignment),
+        }
     }
 
     fn store_conditional(
@@ -530,19 +564,16 @@ impl Machine {
     ) -> Result<(), ExecutionCond> {
         let addr = self.register.read_unsigned(rs1);
         let len = width.len();
-        if !Memory::check_alignment(addr, len, Alignment::DataWidth) {
+        if !Bus::check_alignment(addr, len, Alignment::DataWidth) {
             return Err(ExecutionCond::StoreAddressMisaligned { addr });
         }
-        if !self
-            .check_reservation_exact(addr, len)
-            .map_err(|_| ExecutionCond::StoreAccessFault { addr })?
-        {
+        if self.check_reservation_exact(addr, len) {
             self.clear_reservation();
-            self.register.write_unsigned(rd, 1);
+            self.store(BusWidth::from(&width), rs2, addr, Alignment::None)?;
+            self.register.write(rd, 0);
         } else {
             self.clear_reservation();
-            self.store(MemWidth::from(&width), rs2, addr, Alignment::None)?; // alignment already checked
-            self.register.write(rd, 0);
+            self.register.write_unsigned(rd, 1);
         }
         Ok(())
     }
@@ -586,17 +617,7 @@ impl Machine {
         let addr = self.register.read_unsigned(rs1);
         match width {
             IrWidth::Word => {
-                let old_val = self
-                    .memory
-                    .load_u32(addr, Alignment::DataWidth)
-                    .map_err(|le| match le {
-                        LoadError::LoadAddressMisaligned { addr } => {
-                            ExecutionCond::StoreAddressMisaligned { addr }
-                        }
-                        LoadError::LoadAccessFault { addr } => {
-                            ExecutionCond::StoreAccessFault { addr }
-                        }
-                    })?;
+                let old_val = self.load_u32(addr, Alignment::DataWidth)?;
                 let rs2_val = self.register.read_word_unsigned(rs2);
                 let new_val = match op {
                     AmoOp::Swap => rs2_val,
@@ -613,21 +634,11 @@ impl Machine {
                         Sign::Unsigned => old_val.max(rs2_val),
                     },
                 };
-                self.store_val(addr, Cap::Word(new_val), Alignment::None)?;
+                self.store_u32(addr, new_val, Alignment::None)?;
                 self.register.write_word(rd, old_val as i32);
             }
             IrWidth::Double => {
-                let old_val = self
-                    .memory
-                    .load_u64(addr, Alignment::DataWidth)
-                    .map_err(|le| match le {
-                        LoadError::LoadAddressMisaligned { addr } => {
-                            ExecutionCond::StoreAddressMisaligned { addr }
-                        }
-                        LoadError::LoadAccessFault { addr } => {
-                            ExecutionCond::StoreAccessFault { addr }
-                        }
-                    })?;
+                let old_val = self.load_u64(addr, Alignment::DataWidth)?;
                 let rs2_val = self.register.read_unsigned(rs2);
                 let new_val = match op {
                     AmoOp::Swap => rs2_val,
@@ -644,7 +655,7 @@ impl Machine {
                         Sign::Unsigned => old_val.max(rs2_val),
                     },
                 };
-                self.store_val(addr, Cap::Double(new_val), Alignment::None)?;
+                self.store_u64(addr, new_val, Alignment::None)?;
                 self.register.write_unsigned(rd, old_val);
             }
         }
@@ -696,14 +707,12 @@ impl Machine {
     fn fp_load(&mut self, width: FpWidth, rd: u8, addr: u64) -> Result<(), ExecutionCond> {
         match width {
             FpWidth::Single => {
-                let cap = self.load_val(MemWidth::Word, addr, Alignment::None)?;
-                let single_bits = u32::from(&cap);
-                self.fp_write_single_bits(rd, single_bits);
+                let bits = self.load_u32(addr, Alignment::None)?;
+                self.fp_write_single_bits(rd, bits);
             }
             FpWidth::Double => {
-                let cap = self.load_val(MemWidth::Double, addr, Alignment::None)?;
-                let double_bits = u64::from(&cap);
-                self.fp_write_bits(rd, double_bits);
+                let bits = self.load_u64(addr, Alignment::None)?;
+                self.fp_write_bits(rd, bits);
             }
         };
         Ok(())
@@ -713,11 +722,11 @@ impl Machine {
         match width {
             FpWidth::Single => {
                 let bits = self.fp_register.read_bits(rs2) as u32;
-                self.store_val(addr, Cap::Word(bits), Alignment::None)
+                self.store_u32(addr, bits, Alignment::None)
             }
             FpWidth::Double => {
                 let bits = self.fp_register.read_bits(rs2);
-                self.store_val(addr, Cap::Double(bits), Alignment::None)
+                self.store_u64(addr, bits, Alignment::None)
             }
         }
     }
@@ -1391,7 +1400,7 @@ impl Machine {
                     &Ebreak => return Err(ExecutionCond::Breakpoint),
                     &Sret => return self.sret(),
                     &Mret => return self.mret(),
-                    &Fence | &FenceI => (),
+                    &Fence | &FenceI | &Wfi | &SfenceVma { .. } => (),
                     &Csr { op, rd, var, csr } => {
                         let old_val = self
                             .csr(op, csr, var)
@@ -1490,13 +1499,13 @@ impl Machine {
                     Mv { rd, rs2 } => self.register.mov(rd, rs2),
                     Ebreak => return Err(ExecutionCond::Breakpoint),
                     Swsp { rs2, imm } => self.store(
-                        MemWidth::Word,
+                        BusWidth::Word,
                         rs2,
                         self.effective_addr(&imm, 2),
                         Alignment::None,
                     )?,
                     Sdsp { rs2, imm } => self.store(
-                        MemWidth::Double,
+                        BusWidth::Double,
                         rs2,
                         self.effective_addr(&imm, 2),
                         Alignment::None,
@@ -1526,14 +1535,14 @@ impl Machine {
     }
 
     fn load_ir_code(&self, addr: u64) -> Result<IrCode, LoadError> {
-        let low_byte = self.memory.load_u8(addr, Alignment::Custom(2))?;
+        let low_byte = self.bus.load_u8(addr, Alignment::Custom(2))?;
         if low_byte & 0b11 == 0b11 {
             Ok(IrCode::Regular(
-                self.memory.load_u32(addr, Alignment::None)?,
+                self.bus.load_u32(addr, Alignment::None)?,
             ))
         } else {
             Ok(IrCode::Compressed(
-                self.memory.load_u16(addr, Alignment::None)?,
+                self.bus.load_u16(addr, Alignment::None)?,
             ))
         }
     }
@@ -1544,10 +1553,10 @@ impl Machine {
 
     fn map_load_error(err: LoadError) -> ExecutionCond {
         match err {
-            LoadError::LoadAddressMisaligned { addr } => {
-                ExecutionCond::LoadAddressMisaligned { addr }
+            LoadError::LoadAddressMisaligned {addr} => {
+                ExecutionCond::LoadAddressMisaligned {addr}
             }
-            LoadError::LoadAccessFault { addr } => ExecutionCond::LoadAccessFault { addr },
+            LoadError::LoadAccessFault {addr} => ExecutionCond::LoadAccessFault {addr},
         }
     }
 

@@ -5,7 +5,7 @@ use super::IrWidth;
 use super::Var;
 
 use crate::machine::arith::ShrType;
-use crate::machine::memory::MemWidth;
+use crate::machine::bus::BusWidth;
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum CompressedIr {
@@ -19,7 +19,7 @@ pub enum CompressedIr {
         rs1: u8,
     },
     Load {
-        width: MemWidth,
+        width: BusWidth,
         rd: u8,
         imm: Imm,
         rs1: u8,
@@ -30,7 +30,7 @@ pub enum CompressedIr {
         rs1: u8,
     },
     Store {
-        width: MemWidth,
+        width: BusWidth,
         rs2: u8,
         imm: Imm,
         rs1: u8,
@@ -154,7 +154,7 @@ impl From<u16> for CsFmt {
         let imm_5_3 = val >> 10 & 0x7;
         let imm_7_6 = val >> 5 & 0x3;
         let uimm = imm_5_3 << 3 | imm_7_6 << 6;
-        let imm = Imm::from_u16(uimm, 8);
+        let imm = Imm::from_unsigned_u16(uimm);
         Self { rd, rs1, imm }
     }
 }
@@ -204,7 +204,7 @@ impl From<u16> for CiwFmt {
         let imm_2 = (val >> 6) & 0x1;
         let imm_3 = (val >> 5) & 0x1;
         let uimm = imm_2 << 2 | imm_3 << 3 | imm_5_4 << 4 | imm_9_6 << 6;
-        let imm = Imm::from_u16(uimm, 10);
+        let imm = Imm::from_unsigned_u16(uimm);
         Self { rd, imm }
     }
 }
@@ -263,7 +263,7 @@ impl From<u16> for ClFmt {
         let imm_2 = val >> 6 & 0x1;
         let imm_6 = val >> 5 & 0x1;
         let uimm = imm_2 << 2 | imm_5_3 << 3 | imm_6 << 6;
-        let imm = Imm::from_u16(uimm, 7);
+        let imm = Imm::from_unsigned_u16(uimm);
         Self { rd, rs1, imm }
     }
 }
@@ -311,7 +311,7 @@ impl From<u16> for CssFmt {
         let imm_5_2 = val >> 9 & 0xf;
         let imm_7_6 = val >> 7 & 0x3;
         let imm_val = imm_5_2 << 2 | imm_7_6 << 6;
-        let imm = Imm::from_u16(imm_val, 8);
+        let imm = Imm::from_unsigned_u16(imm_val);
         Self { rs2, imm }
     }
 }
@@ -327,7 +327,7 @@ impl From<u16> for CssDFmt {
         let imm_5_3 = (val >> 10) & 0x7;
         let imm_8_6 = (val >> 7) & 0x7;
         let imm_val = imm_8_6 << 6 | imm_5_3 << 3;
-        let imm = Imm::from_u16(imm_val, 9);
+        let imm = Imm::from_unsigned_u16(imm_val);
         Self { rs2, imm }
     }
 }
@@ -344,7 +344,7 @@ impl From<u16> for CspFmt {
         let imm_5 = val >> 12 & 0x1;
         let imm_7_6 = val >> 2 & 0x3;
         let uimm_7_2 = imm_4_2 << 2 | imm_5 << 5 | imm_7_6 << 6;
-        let imm = Imm::from_u16(uimm_7_2, 8);
+        let imm = Imm::from_unsigned_u16(uimm_7_2);
         Self { rd, imm }
     }
 }
@@ -372,7 +372,7 @@ impl TryFrom<u16> for CompressedIr {
                 0x2 => {
                     let ClFmt { rd, imm, rs1, .. } = val.into();
                     Load {
-                        width: MemWidth::Word,
+                        width: BusWidth::Word,
                         rd,
                         imm,
                         rs1,
@@ -381,7 +381,7 @@ impl TryFrom<u16> for CompressedIr {
                 0x3 => {
                     let CsFmt { rd, imm, rs1, .. } = val.into();
                     Load {
-                        width: MemWidth::Double,
+                        width: BusWidth::Double,
                         rd,
                         imm,
                         rs1,
@@ -398,7 +398,7 @@ impl TryFrom<u16> for CompressedIr {
                         rd: rs2, imm, rs1, ..
                     } = val.into();
                     Store {
-                        width: MemWidth::Word,
+                        width: BusWidth::Word,
                         rs2,
                         imm,
                         rs1,
@@ -409,7 +409,7 @@ impl TryFrom<u16> for CompressedIr {
                         rd: rs2, imm, rs1, ..
                     } = val.into();
                     Store {
-                        width: MemWidth::Double,
+                        width: BusWidth::Double,
                         rs2,
                         imm,
                         rs1,
@@ -558,7 +558,7 @@ impl TryFrom<u16> for CompressedIr {
                     let imm_5 = (val >> 12) & 0x1;
                     let imm_8_6 = (val >> 2) & 0x7;
                     let imm_val = imm_4_3 << 3 | imm_5 << 5 | imm_8_6 << 6;
-                    let imm = Imm::from_u16(imm_val, 9);
+                    let imm = Imm::from_unsigned_u16(imm_val);
                     Fldsp { rd, imm }
                 }
                 0x2 => {
@@ -567,7 +567,7 @@ impl TryFrom<u16> for CompressedIr {
                         return Err(IrError::InvalidIrCode(IrCode::Compressed(val)));
                     }
                     Load {
-                        width: MemWidth::Word,
+                        width: BusWidth::Word,
                         rd,
                         imm,
                         rs1: 2,
@@ -582,9 +582,9 @@ impl TryFrom<u16> for CompressedIr {
                     let imm_5 = val >> 12 & 0x1;
                     let imm_8_6 = val >> 2 & 0x7;
                     let imm_val = imm_4_3 << 3 | imm_5 << 5 | imm_8_6 << 6;
-                    let imm = Imm::from_u16(imm_val, 9);
+                    let imm = Imm::from_unsigned_u16(imm_val);
                     Load {
-                        width: MemWidth::Double,
+                        width: BusWidth::Double,
                         rd,
                         imm,
                         rs1: 2,
@@ -629,5 +629,38 @@ impl TryFrom<u16> for CompressedIr {
             _ => return Err(IrError::InvalidIrCode(IrCode::Compressed(val))),
         };
         Ok(ir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decoded_offset(instruction: u16) -> i64 {
+        let imm = match CompressedIr::try_from(instruction).unwrap() {
+            CompressedIr::Addi4spn { imm, .. }
+            | CompressedIr::Fld { imm, .. }
+            | CompressedIr::Load { imm, .. }
+            | CompressedIr::Fsd { imm, .. }
+            | CompressedIr::Store { imm, .. }
+            | CompressedIr::Fldsp { imm, .. }
+            | CompressedIr::Fsdsp { imm, .. }
+            | CompressedIr::Swsp { imm, .. }
+            | CompressedIr::Sdsp { imm, .. } => imm,
+            _ => panic!("instruction does not contain an unsigned memory offset"),
+        };
+        i64::from(&imm)
+    }
+
+    #[test]
+    fn compressed_unsigned_offsets_remain_positive() {
+        assert_eq!(decoded_offset(0x6148), 128);
+        assert_eq!(decoded_offset(0x5c60), 124);
+        assert_eq!(decoded_offset(0x50fe), 252);
+        assert_eq!(decoded_offset(0x70fe), 504);
+        assert_eq!(decoded_offset(0xfc60), 248);
+        assert_eq!(decoded_offset(0xdf86), 252);
+        assert_eq!(decoded_offset(0xff86), 504);
+        assert_eq!(decoded_offset(0x1fe0), 1020);
     }
 }
