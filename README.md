@@ -93,3 +93,6 @@ These ranges are also described in the example device tree.
   software interrupts to the CPU.
 - Instruction, CSR, privilege, and device coverage is incomplete. Passing the
   included tests does not imply ISA compliance.
+
+## Opensbi Snapshot
+<img width="638" height="964" alt="image" src="https://github.com/user-attachments/assets/a6282ba0-f174-4352-b6a0-3b11f0f19541" />
