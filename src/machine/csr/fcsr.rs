@@ -1,5 +1,6 @@
-pub const FFLAGS: u64 = 0x1f;
+use crate::machine::csr::flag::{Field, Flag};
 
+const FFLAGS: Field = Field::from_raw(0x1f);
 /*
 /// Inexact
 pub const NX: u8 = 0x1;
@@ -11,51 +12,53 @@ pub const OF: u8 = 0x4;
 pub const DZ: u8 = 0x8;
 */
 /// Invalid operation
-pub const NV: u8 = 0x10;
-
-pub const FRM_OFFSET: u8 = 5;
-
-pub const FRM: u64 = 0x7 << FRM_OFFSET;
-
-pub const FCSR: u64 = FFLAGS | FRM;
+pub const NV_BIT: u8 = 0x10;
+const FRM: Field = Field::new(3, 5);
+const FCSR: Field = Field::combine(&[FFLAGS, FRM]);
 
 #[derive(Default)]
 pub struct Fcsr(u64);
 
+impl Flag for Fcsr {
+    fn get(&self) -> u64 {
+        self.0
+    }
+
+    fn set(&mut self, val: u64) {
+        self.0 = val;
+    }
+}
+
 impl Fcsr {
-    pub fn write_fflags(&mut self, val: u64) {
-        let new_fflags = val & FFLAGS;
-        self.0 = (self.0 & !FFLAGS) | new_fflags;
+    pub fn set_fflags(&mut self, val: u64) {
+        self.set_field(FFLAGS, val);
     }
 
-    pub fn read_fflags(&self) -> u64 {
-        self.0 & FFLAGS
+    pub fn get_fflags(&self) -> u64 {
+        self.get_field(FFLAGS)
     }
 
-    pub fn write_frm(&mut self, val: u64) {
-        let new_frm = val << FRM_OFFSET;
-        self.0 = self.0 & !FRM | new_frm;
+    pub fn set_frm(&mut self, val: u64) {
+        self.set_field(FRM, val);
     }
 
-    pub fn read_frm(&self) -> u64 {
-        (self.0 & FRM) >> FRM_OFFSET
+    pub fn get_frm(&self) -> u64 {
+        self.get_field(FRM)
     }
 
-    pub fn write_fcsr(&mut self, val: u64) {
-        self.0 = val & FCSR;
+    pub fn set_fcsr(&mut self, val: u64) {
+        self.set_field(FCSR, val);
     }
 
-    pub fn read_fcsr(&self) -> u64 {
-        self.0 & FCSR
+    pub fn get_fcsr(&self) -> u64 {
+        self.get_field(FCSR)
     }
 
-    pub fn accrue_fflags(&mut self, flags: u8) {
-        let old_flags = self.read_fflags();
-        let new_flags = old_flags | (flags as u64);
-        self.write_fflags(new_flags);
+    pub fn accrue_fflags(&mut self, val: u8) {
+        self.accrue_field(FFLAGS, val as u64);
     }
 
     pub fn set_nv(&mut self) {
-        self.accrue_fflags(NV);
+        self.accrue_fflags(NV_BIT);
     }
 }

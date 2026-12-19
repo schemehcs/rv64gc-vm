@@ -1,36 +1,41 @@
-pub const MEIE: u64 = 0x800;
+use super::{Field, Flag};
 
-pub const MTIE: u64 = 0x80;
-
-pub const MSIE: u64 = 0x8;
-
-pub const SEIE: u64 = 0x200;
-
-pub const STIE: u64 = 0x20;
-
-pub const SSIE: u64 = 0x2;
-
-pub const SIE: u64 = SEIE | STIE | SSIE;
-
-pub const MIE: u64 = MEIE | MTIE | MSIE | SIE;
+const MEIE: Field = Field::new(1, 11);
+const MTIE: Field = Field::new(1, 7);
+const MSIE: Field = Field::new(1, 3);
+const SEIE: Field = Field::new(1, 9);
+const STIE: Field = Field::new(1, 5);
+const SSIE: Field = Field::new(1, 1);
+const SIE: Field = Field::combine(&[SEIE, STIE, SSIE]);
+const MIE: Field = Field::combine(&[MEIE, MTIE, MSIE, SIE]);
 
 #[derive(Default)]
 pub struct Mie(u64);
 
+impl Flag for Mie {
+    fn get(&self) -> u64 {
+        self.0
+    }
+
+    fn set(&mut self, val: u64) {
+        self.0 = val;
+    }
+}
+
 impl Mie {
-    pub fn read_mie(&self) -> u64 {
-        self.0 & MIE
+    pub fn get_mie(&self) -> u64 {
+        self.get_field(MIE)
     }
 
-    pub fn write_mie(&mut self, val: u64) {
-        self.0 = val & MIE;
+    pub fn set_mie(&mut self, val: u64) {
+        self.set_field(MIE, val);
     }
 
-    pub fn read_sie(&self) -> u64 {
-        self.0 & SIE
+    pub fn get_sie(&self) -> u64 {
+        self.get_field(SIE)
     }
 
-    pub fn write_sie(&mut self, val: u64) {
-        self.0 = (self.0 & !SIE) | (val & SIE);
+    pub fn set_sie(&mut self, val: u64) {
+        self.set_field(SIE, val);
     }
 }

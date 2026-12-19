@@ -10,19 +10,20 @@ use super::mode::Mode;
 use thiserror::Error;
 
 use fcsr::Fcsr;
+pub use flag::{Field, Flag};
 use mie::Mie;
 use mip::Mip;
 use mstatus::Mstatus;
 
-pub const MEDELEG: u64 = 0xb1ff;
-pub const MIDELEG: u64 = 0x222;
-pub const CAUSE_MSB: u64 = 1 << 63;
+const MEDELEG: Field = Field::from_raw(0xb1ff);
+const MIDELEG: Field = Field::from_raw(0x222);
+const CAUSE_MSB: u64 = 1 << 63;
 const M_VENDOR_ID: u64 = 0;
 const M_ARCH_ID: u64 = 0;
 const M_IMP_ID: u64 = 0;
 const M_HART_ID: u64 = 0;
-const COUNT_MASK: u64 = 0xffff_ffff;
-const PMP_MASK: u64 = 0x003f_ffff_ffff_ffff;
+const COUNT: Field = Field::from_raw(0xffff_ffff);
+const PMP: Field = Field::from_raw(0x003f_ffff_ffff_ffff);
 
 #[derive(Debug, Error)]
 pub enum CsrError {
@@ -44,7 +45,8 @@ const MISA: u64 = 1 // A
     | 1 << 20 // U
     | 0b10 << 62; // 64 Arch
 
-const READ_ONLY: u16 = 0b11 << 10;
+const READ_ONLY: Field = Field::new(2, 10);
+const READ_ONLY_VAL: u64 = 0b11 << 10;
 
 #[derive(Default)]
 pub struct CsrFile {
@@ -96,7 +98,7 @@ fn xtvec_val(old_val: u64, val: u64) -> u64 {
 impl CsrFile {
     #[inline]
     fn check_writable(csr: u16) -> bool {
-        (csr & READ_ONLY) != READ_ONLY
+        READ_ONLY.check(csr as u64, READ_ONLY_VAL)
     }
 
     #[inline]
@@ -127,29 +129,29 @@ impl CsrFile {
                 if !self.mstatus.is_fp_enabled() {
                     return Err(CsrError::UnknownCsr);
                 }
-                self.fcsr.read_fflags()
+                self.fcsr.get_fflags()
             }
             0x002 => {
                 if !self.mstatus.is_fp_enabled() {
                     return Err(CsrError::UnknownCsr);
                 }
-                self.fcsr.read_frm()
+                self.fcsr.get_frm()
             }
             0x003 => {
                 if !self.mstatus.is_fp_enabled() {
                     return Err(CsrError::UnknownCsr);
                 }
-                self.fcsr.read_fcsr()
+                self.fcsr.get_fcsr()
             }
-            0x100 => self.mstatus.read_sstatus(),
-            0x104 => self.mie.read_sie(),
+            0x100 => self.mstatus.get_sstatus(),
+            0x104 => self.mie.get_sie(),
             0x105 => self.stvec,
             0x106 => self.scounteren,
             0x140 => self.sscratch,
             0x141 => self.sepc,
             0x142 => self.scause,
             0x143 => self.stval,
-            0x144 => self.mip.read_sip(),
+            0x144 => self.mip.get_sip(),
             0x180 => {
                 if mode == Mode::Supervisor && self.mstatus.get_tvm() != 0 {
                     return Err(CsrError::InsufficientMode);
@@ -157,11 +159,11 @@ impl CsrFile {
                     self.satp
                 }
             }
-            0x300 => self.mstatus.read_mstatus(),
+            0x300 => self.mstatus.get_mstatus(),
             0x301 => MISA,
             0x302 => self.medeleg,
             0x303 => self.mideleg,
-            0x304 => self.mie.read_mie(),
+            0x304 => self.mie.get_mie(),
             0x305 => self.mtvec,
             0x306 => self.mcounteren,
             0x320 => self.mcountinhibit,
@@ -169,7 +171,7 @@ impl CsrFile {
             0x341 => self.mepc,
             0x342 => self.mcause,
             0x343 => self.mtval,
-            0x344 => self.mip.read_mip(),
+            0x344 => self.mip.get_mip(),
             0x3a0 => self.pmpcfg0,
             0x3a2 => self.pmpcfg2,
             0x3b0..=0x3bf => {
@@ -219,32 +221,32 @@ impl CsrFile {
                 if !self.mstatus.is_fp_enabled() {
                     return Err(CsrError::UnknownCsr);
                 }
-                self.fcsr.write_fflags(val);
+                self.fcsr.set_fflags(val);
                 self.mstatus.set_fp_dirty();
             }
             0x002 => {
                 if !self.mstatus.is_fp_enabled() {
                     return Err(CsrError::UnknownCsr);
                 }
-                self.fcsr.write_frm(val);
+                self.fcsr.set_frm(val);
                 self.mstatus.set_fp_dirty();
             }
             0x003 => {
                 if !self.mstatus.is_fp_enabled() {
                     return Err(CsrError::UnknownCsr);
                 }
-                self.fcsr.write_fcsr(val);
+                self.fcsr.set_fcsr(val);
                 self.mstatus.set_fp_dirty();
             }
-            0x100 => self.mstatus.write_sstatus(val),
-            0x104 => self.mie.write_sie(val),
+            0x100 => self.mstatus.set_sstatus(val),
+            0x104 => self.mie.set_sie(val),
             0x105 => self.set_stvec(val),
-            0x106 => self.scounteren = val & COUNT_MASK,
+            0x106 => self.scounteren = COUNT.get(val),
             0x140 => self.sscratch = val,
             0x141 => self.set_sepc(val),
             0x142 => self.scause = val,
             0x143 => self.stval = val,
-            0x144 => self.mip.write_sip(val),
+            0x144 => self.mip.set_sip(val),
             0x180 => {
                 if mode == Mode::Supervisor && self.mstatus.get_tvm() != 0 {
                     return Err(CsrError::InsufficientMode);
@@ -252,24 +254,24 @@ impl CsrFile {
                     self.satp = val;
                 }
             }
-            0x300 => self.mstatus.write_mstatus(val),
+            0x300 => self.mstatus.set_mstatus(val),
             0x301 => (),
-            0x302 => self.medeleg = val & MEDELEG,
-            0x303 => self.mideleg = val & MIDELEG,
-            0x304 => self.mie.write_mie(val),
-            0x306 => self.mcounteren = val & COUNT_MASK,
+            0x302 => self.medeleg = MEDELEG.get(val),
+            0x303 => self.mideleg = MIDELEG.get(val),
+            0x304 => self.mie.set_mie(val),
+            0x306 => self.mcounteren = COUNT.get(val),
             0x305 => self.set_mtvec(val),
-            0x320 => self.mcountinhibit = val & COUNT_MASK,
+            0x320 => self.mcountinhibit = COUNT.get(val),
             0x340 => self.mscratch = val,
             0x341 => self.set_mepc(val),
             0x342 => self.mcause = val,
             0x343 => self.mtval = val,
-            0x344 => self.mip.write_mip(val),
+            0x344 => self.mip.set_mip(val),
             0x3a0 => self.pmpcfg0 = val,
             0x3a2 => self.pmpcfg2 = val,
             0x3b0..=0x3bf => {
                 let offset = (csr - 0x3b0) as usize;
-                self.pmpaddr[offset] = val & PMP_MASK;
+                self.pmpaddr[offset] = PMP.get(val);
             }
             0xb00 => {
                 self.mcycle = val;

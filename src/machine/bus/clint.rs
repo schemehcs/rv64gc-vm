@@ -4,7 +4,7 @@ const LSB_32: u64 = 0xffff_ffff;
 pub struct Clint {
     msip: u32,
     mtimecmp: u64,
-    mtime: u64
+    mtime: u64,
 }
 
 impl Default for Clint {
@@ -12,7 +12,7 @@ impl Default for Clint {
         Clint {
             msip: 0,
             mtimecmp: u64::MAX,
-            mtime: 0
+            mtime: 0,
         }
     }
 }
@@ -24,7 +24,7 @@ impl Device for Clint {
             0x4000 => self.mtimecmp as u32,
             0x4004 => (self.mtimecmp >> 32) as u32,
             0xbff8 => self.mtime as u32,
-            0xbffc => (self.mtime  >> 32) as u32,
+            0xbffc => (self.mtime >> 32) as u32,
             _ => 0,
         };
         Ok(val)
@@ -62,6 +62,3 @@ impl Device for Clint {
         Ok(())
     }
 }
-
-
-

@@ -24,6 +24,5 @@ fn main() {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn playground() {
-    }
+    fn playground() {}
 }

@@ -12,20 +12,6 @@ impl Default for Memory {
 }
 
 impl Memory {
-    pub fn check_alignment(addr: u64, len: u64, alignment: Alignment) -> bool {
-        match alignment {
-            Alignment::DataWidth => {
-                if len == 0 {
-                    true
-                } else {
-                    addr.is_multiple_of(len)
-                }
-            }
-            Alignment::Custom(c_len) => addr.is_multiple_of(c_len),
-            Alignment::None => true,
-        }
-    }
-
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             ram: vec![0; capacity],
@@ -37,21 +23,21 @@ impl Memory {
     }
 
     pub fn slice(&self, addr: u64, len: u64, alignment: Alignment) -> Result<&[u8], LoadError> {
-        if !Self::check_alignment(addr, len, alignment) {
-            return Err(LoadError::LoadAddressMisaligned {addr})
+        if !alignment.check(addr, len) {
+            return Err(LoadError::LoadAddressMisaligned { addr });
         }
-        let addr_us = usize::try_from(addr).map_err(|_| LoadError::LoadAccessFault {addr})?;
+        let addr_us = usize::try_from(addr).map_err(|_| LoadError::LoadAccessFault { addr })?;
         if len == 0 {
             if addr_us > self.len() {
-                return Err(LoadError::LoadAccessFault {addr});
+                return Err(LoadError::LoadAccessFault { addr });
             }
             return Ok(&self.ram[addr_us..addr_us]);
         }
         let end = addr_us
             .checked_add(usize::try_from(len).unwrap())
-            .ok_or(LoadError::LoadAccessFault {addr})?;
+            .ok_or(LoadError::LoadAccessFault { addr })?;
         if end > self.ram.len() {
-            return Err(LoadError::LoadAccessFault {addr});
+            return Err(LoadError::LoadAccessFault { addr });
         }
         Ok(&self.ram[addr_us..end])
     }
@@ -62,28 +48,27 @@ impl Memory {
         slice: &[u8],
         alignment: Alignment,
     ) -> Result<(), StoreError> {
-        let addr_us = usize::try_from(addr).map_err(|_| StoreError::StoreAccessFault {addr})?;
+        let addr_us = usize::try_from(addr).map_err(|_| StoreError::StoreAccessFault { addr })?;
         let len_usize = slice.len();
         let len = u64::try_from(slice.len()).unwrap();
         if len == 0 {
             if addr_us > self.len() {
-                return Err(StoreError::StoreAccessFault {addr});
+                return Err(StoreError::StoreAccessFault { addr });
             }
             return Ok(());
         }
-        if !Self::check_alignment(addr, len, alignment) {
-            return Err(StoreError::StoreAddressMisaligned {addr});
+        if !alignment.check(addr, len) {
+            return Err(StoreError::StoreAddressMisaligned { addr });
         }
         let end = addr_us
             .checked_add(len_usize)
-            .ok_or(StoreError::StoreAccessFault {addr})?;
+            .ok_or(StoreError::StoreAccessFault { addr })?;
         if end > self.ram.len() {
-            return Err(StoreError::StoreAccessFault {addr});
+            return Err(StoreError::StoreAccessFault { addr });
         }
         self.ram[addr_us..end].copy_from_slice(slice);
         Ok(())
     }
-
 }
 
 impl Device for Memory {
@@ -132,27 +117,25 @@ impl Device for Memory {
         slice: &[u8],
         alignment: Alignment,
     ) -> Result<(), StoreError> {
-        let addr_us = usize::try_from(addr).map_err(|_| StoreError::StoreAccessFault {addr})?;
+        let addr_us = usize::try_from(addr).map_err(|_| StoreError::StoreAccessFault { addr })?;
         let len_usize = slice.len();
         let len = u64::try_from(slice.len()).unwrap();
         if len == 0 {
             if addr_us > self.len() {
-                return Err(StoreError::StoreAccessFault {addr});
+                return Err(StoreError::StoreAccessFault { addr });
             }
             return Ok(());
         }
-        if !Self::check_alignment(addr, len, alignment) {
-            return Err(StoreError::StoreAddressMisaligned {addr});
+        if !alignment.check(addr, len) {
+            return Err(StoreError::StoreAddressMisaligned { addr });
         }
         let end = addr_us
             .checked_add(len_usize)
-            .ok_or(StoreError::StoreAccessFault {addr})?;
+            .ok_or(StoreError::StoreAccessFault { addr })?;
         if end > self.ram.len() {
-            return Err(StoreError::StoreAccessFault {addr});
+            return Err(StoreError::StoreAccessFault { addr });
         }
         self.ram[addr_us..end].copy_from_slice(slice);
         Ok(())
     }
-
-
 }

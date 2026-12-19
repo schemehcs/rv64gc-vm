@@ -1,9 +1,9 @@
 mod arith;
+mod bus;
 mod csr;
 mod error;
 mod fp_register;
 mod ir;
-mod bus;
 mod mode;
 mod register;
 mod trap;
@@ -18,10 +18,12 @@ use register::RegisterFile;
 use softfloat_pure::{FPU, Float, RoundingMode, float32_t, float64_t};
 
 use crate::machine::{
-    bus::{Alignment, Bus, BusWidth, Device, LoadError, StoreError}, ir::regular::{
+    bus::{Alignment, Bus, BusWidth, Device, LoadError, StoreError},
+    ir::regular::{
         AmoOp, AtomIr, FpArithOp, FpCmpOp, FpCvtType, FpFusedOp, FpIr, FpMovType, FpRoundingMode,
         FpSgnjOp, FpWidth,
-    }, trap::Trap::{self, IllegalInstruction},
+    },
+    trap::Trap::{self, IllegalInstruction},
 };
 
 #[derive(Default)]
@@ -122,8 +124,7 @@ impl Machine {
             Some(e) => e,
             None => return false,
         };
-        self
-            .reservation
+        self.reservation
             .is_some_and(|(rstart, rend)| start < rend && end > rstart)
     }
 
@@ -453,47 +454,78 @@ impl Machine {
     }
 
     fn load_u8(&self, addr: u64, alignment: Alignment) -> Result<u8, ExecutionCond> {
-        self.bus.load_u8(addr, alignment).map_err(Self::map_load_error)
+        self.bus
+            .load_u8(addr, alignment)
+            .map_err(Self::map_load_error)
     }
 
     fn load_u16(&self, addr: u64, alignment: Alignment) -> Result<u16, ExecutionCond> {
-        self.bus.load_u16(addr, alignment).map_err(Self::map_load_error)
+        self.bus
+            .load_u16(addr, alignment)
+            .map_err(Self::map_load_error)
     }
 
     fn load_u32(&self, addr: u64, alignment: Alignment) -> Result<u32, ExecutionCond> {
-        self.bus.load_u32(addr, alignment).map_err(Self::map_load_error)
+        self.bus
+            .load_u32(addr, alignment)
+            .map_err(Self::map_load_error)
     }
 
     fn load_u64(&self, addr: u64, alignment: Alignment) -> Result<u64, ExecutionCond> {
-        self.bus.load_u64(addr, alignment).map_err(Self::map_load_error)
+        self.bus
+            .load_u64(addr, alignment)
+            .map_err(Self::map_load_error)
     }
 
     fn store_u8(&mut self, addr: u64, val: u8, alignment: Alignment) -> Result<(), ExecutionCond> {
         if self.check_reservation_intersect(addr, 1) {
             self.clear_reservation();
         }
-        self.bus.store_u8(addr, val, alignment).map_err(Self::map_store_error)
+        self.bus
+            .store_u8(addr, val, alignment)
+            .map_err(Self::map_store_error)
     }
 
-   fn store_u16(&mut self, addr: u64, val: u16, alignment: Alignment) -> Result<(), ExecutionCond> {
+    fn store_u16(
+        &mut self,
+        addr: u64,
+        val: u16,
+        alignment: Alignment,
+    ) -> Result<(), ExecutionCond> {
         if self.check_reservation_intersect(addr, 2) {
             self.clear_reservation();
         }
-        self.bus.store_u16(addr, val, alignment).map_err(Self::map_store_error)
+        self.bus
+            .store_u16(addr, val, alignment)
+            .map_err(Self::map_store_error)
     }
 
-    fn store_u32(&mut self, addr: u64, val: u32, alignment: Alignment) -> Result<(), ExecutionCond> {
+    fn store_u32(
+        &mut self,
+        addr: u64,
+        val: u32,
+        alignment: Alignment,
+    ) -> Result<(), ExecutionCond> {
         if self.check_reservation_intersect(addr, 4) {
             self.clear_reservation();
         }
-        self.bus.store_u32(addr, val, alignment).map_err(Self::map_store_error)
+        self.bus
+            .store_u32(addr, val, alignment)
+            .map_err(Self::map_store_error)
     }
 
-    fn store_u64(&mut self, addr: u64, val: u64, alignment: Alignment) -> Result<(), ExecutionCond> {
+    fn store_u64(
+        &mut self,
+        addr: u64,
+        val: u64,
+        alignment: Alignment,
+    ) -> Result<(), ExecutionCond> {
         if self.check_reservation_intersect(addr, 8) {
             self.clear_reservation();
         }
-        self.bus.store_u64(addr, val, alignment).map_err(Self::map_store_error)
+        self.bus
+            .store_u64(addr, val, alignment)
+            .map_err(Self::map_store_error)
     }
 
     fn load(
@@ -507,21 +539,17 @@ impl Machine {
         match sign {
             Sign::Signed => {
                 let val = match width {
-                    BusWidth::Byte => 
-                        self.load_u8(addr, alignment)? as i8 as i64,
-                    BusWidth::Half => 
-                        self.load_u16(addr, alignment)? as i16 as i64,
+                    BusWidth::Byte => self.load_u8(addr, alignment)? as i8 as i64,
+                    BusWidth::Half => self.load_u16(addr, alignment)? as i16 as i64,
                     BusWidth::Word => self.load_u32(addr, alignment)? as i32 as i64,
                     BusWidth::Double => self.load_u64(addr, alignment)? as i64,
                 };
                 self.register.write(rd, val);
-            },
+            }
             Sign::Unsigned => {
                 let val = match width {
-                    BusWidth::Byte => 
-                        self.load_u8(addr, alignment)? as u64,
-                    BusWidth::Half => 
-                        self.load_u16(addr, alignment)? as u64,
+                    BusWidth::Byte => self.load_u8(addr, alignment)? as u64,
+                    BusWidth::Half => self.load_u16(addr, alignment)? as u64,
                     BusWidth::Word => self.load_u32(addr, alignment)? as u64,
                     BusWidth::Double => self.load_u64(addr, alignment)?,
                 };
@@ -564,7 +592,7 @@ impl Machine {
     ) -> Result<(), ExecutionCond> {
         let addr = self.register.read_unsigned(rs1);
         let len = width.len();
-        if !Bus::check_alignment(addr, len, Alignment::DataWidth) {
+        if !Alignment::DataWidth.check(addr, len) {
             return Err(ExecutionCond::StoreAddressMisaligned { addr });
         }
         if self.check_reservation_exact(addr, len) {
@@ -733,7 +761,7 @@ impl Machine {
 
     fn get_rounding_mode(&self, mut rm: FpRoundingMode) -> Result<RoundingMode, ExecutionCond> {
         if rm == FpRoundingMode::Dyn {
-            let frm_rm = self.csr.fcsr.read_frm();
+            let frm_rm = self.csr.fcsr.get_frm();
             if frm_rm >= 5 {
                 return Err(ExecutionCond::FpError);
             }
@@ -1537,9 +1565,7 @@ impl Machine {
     fn load_ir_code(&self, addr: u64) -> Result<IrCode, LoadError> {
         let low_byte = self.bus.load_u8(addr, Alignment::Custom(2))?;
         if low_byte & 0b11 == 0b11 {
-            Ok(IrCode::Regular(
-                self.bus.load_u32(addr, Alignment::None)?,
-            ))
+            Ok(IrCode::Regular(self.bus.load_u32(addr, Alignment::None)?))
         } else {
             Ok(IrCode::Compressed(
                 self.bus.load_u16(addr, Alignment::None)?,
@@ -1553,10 +1579,10 @@ impl Machine {
 
     fn map_load_error(err: LoadError) -> ExecutionCond {
         match err {
-            LoadError::LoadAddressMisaligned {addr} => {
-                ExecutionCond::LoadAddressMisaligned {addr}
+            LoadError::LoadAddressMisaligned { addr } => {
+                ExecutionCond::LoadAddressMisaligned { addr }
             }
-            LoadError::LoadAccessFault {addr} => ExecutionCond::LoadAccessFault {addr},
+            LoadError::LoadAccessFault { addr } => ExecutionCond::LoadAccessFault { addr },
         }
     }
 
