@@ -23,7 +23,7 @@ use crate::machine::{
         AmoOp, AtomIr, FpArithOp, FpCmpOp, FpCvtType, FpFusedOp, FpIr, FpMovType, FpRoundingMode,
         FpSgnjOp, FpWidth,
     },
-    trap::Trap::{self, IllegalInstruction},
+    trap::Exception::{self, IllegalInstruction},
 };
 
 #[derive(Default)]
@@ -59,15 +59,15 @@ impl Machine {
         loop {
             let (trapped, next_pc) = match self.step() {
                 Ok(next_pc) => (false, next_pc),
-                Err(trap) => (true, self.take_trap(trap)),
+                Err(trap) => (true, self.take_exception(trap)),
             };
             self.csr.update_cycle(trapped);
             self.pc = next_pc;
         }
     }
 
-    pub fn take_trap(&mut self, trap: Trap) -> u64 {
-        let (target_mode, target_pc) = self.csr.trap(self.mode, self.pc, trap);
+    pub fn take_exception(&mut self, except: Exception) -> u64 {
+        let (target_mode, target_pc) = self.csr.take_exception(self.mode, self.pc, except);
         self.mode = target_mode;
         target_pc
     }
@@ -88,7 +88,7 @@ impl Machine {
         self.bus.store_slice(addr, bin, Alignment::None)
     }
 
-    fn step(&mut self) -> Result<u64, Trap> {
+    fn step(&mut self) -> Result<u64, Exception> {
         let ir_code = self
             .load_ir_code(self.pc)
             .map_err(Self::map_load_ir_error)?;
@@ -1595,30 +1595,34 @@ impl Machine {
         }
     }
 
-    fn map_load_ir_error(err: LoadError) -> Trap {
+    fn map_load_ir_error(err: LoadError) -> Exception {
         match err {
-            LoadError::LoadAddressMisaligned { addr } => Trap::InstructionAddressMisaligned(addr),
-            LoadError::LoadAccessFault { addr } => Trap::InstructionAccessFault(addr),
+            LoadError::LoadAddressMisaligned { addr } => {
+                Exception::InstructionAddressMisaligned(addr)
+            }
+            LoadError::LoadAccessFault { addr } => Exception::InstructionAccessFault(addr),
         }
     }
 
-    fn map_parse_ir_error(err: IrError) -> Trap {
+    fn map_parse_ir_error(err: IrError) -> Exception {
         match err {
-            IrError::InvalidIrCode(ir_code) => Trap::IllegalInstruction(u64::from(&ir_code)),
+            IrError::InvalidIrCode(ir_code) => Exception::IllegalInstruction(u64::from(&ir_code)),
         }
     }
 
-    fn map_execute_ir_error(&self, err: ExecutionCond, ir_code: &IrCode) -> Trap {
+    fn map_execute_ir_error(&self, err: ExecutionCond, ir_code: &IrCode) -> Exception {
         match err {
-            ExecutionCond::Breakpoint => Trap::Breakpoint(self.pc),
-            ExecutionCond::LoadAddressMisaligned { addr } => Trap::LoadAddressMisaligned(addr),
-            ExecutionCond::LoadAccessFault { addr } => Trap::LoadAccessFault(addr),
-            ExecutionCond::StoreAddressMisaligned { addr } => Trap::StoreAddressMisaligned(addr),
-            ExecutionCond::StoreAccessFault { addr } => Trap::StoreAccessFault(addr),
+            ExecutionCond::Breakpoint => Exception::Breakpoint(self.pc),
+            ExecutionCond::LoadAddressMisaligned { addr } => Exception::LoadAddressMisaligned(addr),
+            ExecutionCond::LoadAccessFault { addr } => Exception::LoadAccessFault(addr),
+            ExecutionCond::StoreAddressMisaligned { addr } => {
+                Exception::StoreAddressMisaligned(addr)
+            }
+            ExecutionCond::StoreAccessFault { addr } => Exception::StoreAccessFault(addr),
             ExecutionCond::EnvironmentCall => match self.mode {
-                Mode::User => Trap::EnvironmentCallFromUMode,
-                Mode::Supervisor => Trap::EnvironmentCallFromSMode,
-                Mode::Machine => Trap::EnvironmentCallFromMMode,
+                Mode::User => Exception::EnvironmentCallFromUMode,
+                Mode::Supervisor => Exception::EnvironmentCallFromSMode,
+                Mode::Machine => Exception::EnvironmentCallFromMMode,
             },
             ExecutionCond::FpError => IllegalInstruction(u64::from(ir_code)),
             ExecutionCond::CsrError => IllegalInstruction(u64::from(ir_code)),

@@ -1,7 +1,4 @@
-use crate::machine::csr::{
-    flag::{Field, Flag},
-    mstatus::WRITEABLE_M_MODE,
-};
+use crate::machine::csr::flag::{Field, Flag};
 
 const MEIP: Field = Field::new(1, 11);
 const SEIP: Field = Field::new(1, 9);
@@ -9,10 +6,10 @@ const MTIP: Field = Field::new(1, 7);
 const STIP: Field = Field::new(1, 5);
 const MSIP: Field = Field::new(1, 3);
 const SSIP: Field = Field::new(1, 1);
-const WRITABLE_S_MODE: Field = SSIP;
-const READABLE_S_MODE: Field = Field::combine(&[SEIP, STIP, WRITABLE_S_MODE]);
-const WRITABLE_M_MODE: Field = READABLE_S_MODE;
-const READABLE_M_MODE: Field = Field::combine(&[MEIP, MTIP, MSIP, WRITABLE_M_MODE]);
+const WRITEABLE_S_MODE: Field = SSIP;
+const READABLE_S_MODE: Field = Field::combine(&[SEIP, STIP, WRITEABLE_S_MODE]);
+const WRITEABLE_M_MODE: Field = READABLE_S_MODE;
+const READABLE_M_MODE: Field = Field::combine(&[MEIP, MTIP, MSIP, WRITEABLE_M_MODE]);
 
 #[derive(Default)]
 pub struct Mip(u64);
@@ -41,6 +38,6 @@ impl Mip {
     }
 
     pub fn set_sip(&mut self, val: u64) {
-        self.set_field(WRITABLE_S_MODE, val);
+        self.set_field(WRITEABLE_S_MODE, val);
     }
 }

@@ -1,7 +1,7 @@
 use thiserror::Error;
 
 #[derive(PartialEq, Eq, Copy, Clone, Debug, Error)]
-pub enum Trap {
+pub enum Exception {
     #[error("InstructionAddressMisaligned {0:x}")]
     InstructionAddressMisaligned(u64),
     #[error("InstructionAccessFault {0:x}")]
@@ -35,9 +35,9 @@ pub enum Trap {
     StorePageFault(u64),
 }
 
-impl Trap {
+impl Exception {
     pub fn context(&self) -> (u64, u64) {
-        use Trap::*;
+        use Exception::*;
         match self {
             InstructionAddressMisaligned(v) => (0, *v),
             InstructionAccessFault(v) => (1, *v),

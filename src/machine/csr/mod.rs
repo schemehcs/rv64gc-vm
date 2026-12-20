@@ -4,7 +4,7 @@ mod mie;
 mod mip;
 mod mstatus;
 
-use crate::machine::trap::Trap;
+use crate::machine::trap::Exception;
 
 use super::mode::Mode;
 use thiserror::Error;
@@ -307,22 +307,22 @@ impl CsrFile {
         }
     }
 
-    pub fn trap(&mut self, mode: Mode, pc: u64, trap: Trap) -> (Mode, u64) {
-        let (cause, tval) = trap.context();
+    pub fn take_exception(&mut self, mode: Mode, pc: u64, except: Exception) -> (Mode, u64) {
+        let (cause, tval) = except.context();
         if mode <= Mode::Supervisor && ((self.medeleg >> cause) & 1 == 1) {
-            let pc = self.strap(mode, pc, cause, tval);
+            let pc = self.take_s_exception(mode, pc, cause, tval);
             (Mode::Supervisor, pc)
         } else {
-            let pc = self.mtrap(mode, pc, cause, tval);
+            let pc = self.take_m_exception(mode, pc, cause, tval);
             (Mode::Machine, pc)
         }
     }
 
-    fn strap(&mut self, mode: Mode, pc: u64, cause: u64, tval: u64) -> u64 {
+    fn take_s_exception(&mut self, mode: Mode, pc: u64, cause: u64, tval: u64) -> u64 {
         self.set_sepc(pc);
         self.scause = cause & !CAUSE_MSB;
         self.stval = tval;
-        self.mstatus.strap(mode);
+        self.mstatus.take_s_exception(mode);
         self.stvec & !0x3
     }
 
@@ -335,11 +335,11 @@ impl CsrFile {
         Ok((mode, pc))
     }
 
-    fn mtrap(&mut self, mode: Mode, pc: u64, cause: u64, tval: u64) -> u64 {
+    fn take_m_exception(&mut self, mode: Mode, pc: u64, cause: u64, tval: u64) -> u64 {
         self.set_mepc(pc);
         self.mcause = cause & !CAUSE_MSB;
         self.mtval = tval;
-        self.mstatus.mtrap(mode);
+        self.mstatus.take_m_exception(mode);
         self.mtvec & !0x3
     }
 
