@@ -7,6 +7,7 @@
     model = "riscv-virtio,qemu";
 
     chosen {
+        bootargs = "earlycon=uart8250,mmio,0x10000000 console=ttyS0,115200";
         stdout-path = "/soc/serial@10000000:115200";
     };
 
