@@ -57,10 +57,12 @@ impl Machine {
     pub fn run(&mut self, pc: u64) {
         self.pc = pc;
         loop {
+            self.check_interrupts();
             let (trapped, next_pc) = match self.step() {
                 Ok(next_pc) => (false, next_pc),
                 Err(trap) => (true, self.take_exception(trap)),
             };
+            self.bus.clint.tick();
             self.csr.update_cycle(trapped);
             self.pc = next_pc;
         }
@@ -70,6 +72,17 @@ impl Machine {
         let (target_mode, target_pc) = self.csr.take_exception(self.mode, self.pc, except);
         self.mode = target_mode;
         target_pc
+    }
+
+    pub fn check_interrupts(&mut self) {
+        self.csr.set_clint_interrupts(
+            self.bus.clint.software_interrupt_pending(),
+            self.bus.clint.timer_interrupt_pending(),
+        );
+        if let Some((mode, pc)) = self.csr.check_interrupts(self.mode, self.pc) {
+            self.mode = mode;
+            self.pc = pc;
+        }
     }
 
     pub fn debug(&self) {
@@ -1620,13 +1633,83 @@ impl Machine {
             }
             ExecutionCond::StoreAccessFault { addr } => Exception::StoreAccessFault(addr),
             ExecutionCond::EnvironmentCall => match self.mode {
-                Mode::User => Exception::EnvironmentCallFromUMode,
-                Mode::Supervisor => Exception::EnvironmentCallFromSMode,
-                Mode::Machine => Exception::EnvironmentCallFromMMode,
+                Mode::User => Exception::UserEcall,
+                Mode::Supervisor => Exception::SupervisorEcall,
+                Mode::Machine => Exception::MachineEcall,
             },
             ExecutionCond::FpError => IllegalInstruction(u64::from(ir_code)),
             ExecutionCond::CsrError => IllegalInstruction(u64::from(ir_code)),
             ExecutionCond::ModeError => IllegalInstruction(u64::from(ir_code)),
         }
+    }
+}
+
+#[cfg(test)]
+mod interrupt_tests {
+    use super::*;
+    use crate::machine::bus::Device;
+
+    fn configure_machine_interrupt(machine: &mut Machine, enable: u64) {
+        machine
+            .csr
+            .dispatch(CsrOp::Write, Mode::Machine, 0x305, 0x1000)
+            .unwrap();
+        machine
+            .csr
+            .dispatch(CsrOp::Write, Mode::Machine, 0x304, enable)
+            .unwrap();
+        machine
+            .csr
+            .dispatch(CsrOp::Write, Mode::Machine, 0x300, 1 << 3)
+            .unwrap();
+        machine.pc = 0x8000_0100;
+    }
+
+    fn read_machine_csr(machine: &Machine, csr: u16) -> u64 {
+        machine
+            .csr
+            .read(Mode::Machine, csr)
+            .expect("machine CSR should be readable")
+    }
+
+    #[test]
+    fn clint_software_interrupt_enters_machine_trap() {
+        let mut machine = Machine::default();
+        configure_machine_interrupt(&mut machine, 1 << 3);
+        machine.bus.clint.store_u32(0, 1, Alignment::None).unwrap();
+
+        machine.check_interrupts();
+
+        assert!(machine.mode == Mode::Machine);
+        assert_eq!(machine.pc, 0x1000);
+        assert_eq!(read_machine_csr(&machine, 0x341), 0x8000_0100);
+        assert_eq!(read_machine_csr(&machine, 0x342), (1 << 63) | 3);
+        assert_ne!(read_machine_csr(&machine, 0x344) & (1 << 3), 0);
+    }
+
+    #[test]
+    fn clint_timer_interrupt_enters_machine_trap_at_compare() {
+        let mut machine = Machine::default();
+        configure_machine_interrupt(&mut machine, 1 << 7);
+        machine
+            .bus
+            .clint
+            .store_u64(0x4000, 2, Alignment::None)
+            .unwrap();
+
+        machine.check_interrupts();
+        assert_eq!(machine.pc, 0x8000_0100);
+
+        machine.bus.clint.tick();
+        machine.check_interrupts();
+        assert_eq!(machine.pc, 0x8000_0100);
+
+        machine.bus.clint.tick();
+        machine.check_interrupts();
+
+        assert_eq!(machine.pc, 0x1000);
+        assert_eq!(read_machine_csr(&machine, 0x341), 0x8000_0100);
+        assert_eq!(read_machine_csr(&machine, 0x342), (1 << 63) | 7);
+        assert_ne!(read_machine_csr(&machine, 0x344) & (1 << 7), 0);
     }
 }

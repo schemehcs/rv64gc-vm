@@ -115,7 +115,7 @@ impl Mstatus {
         self.set_field(FS, FS_DIRTY);
     }
 
-    pub fn take_s_exception(&mut self, mode: Mode) {
+    pub fn strap(&mut self, mode: Mode) {
         // save spp <- mode
         self.set_field(SPP, mode as u64);
         // save spie <- sie
@@ -139,7 +139,7 @@ impl Mstatus {
         prev_mode
     }
 
-    pub fn take_m_exception(&mut self, mode: Mode) {
+    pub fn mtrap(&mut self, mode: Mode) {
         // save mpp <- mode
         self.set_field(MPP, mode as u64);
         // mpie <- mie
@@ -169,5 +169,13 @@ impl Mstatus {
 
     pub fn get_tvm(&self) -> u64 {
         self.get_field(TVM)
+    }
+
+    pub fn is_mie_enabled(&self) -> bool {
+        self.get_field(MIE) != 0
+    }
+
+    pub fn is_sie_enabled(&self) -> bool {
+        self.get_field(SIE) != 0
     }
 }

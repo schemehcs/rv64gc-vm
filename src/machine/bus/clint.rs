@@ -17,6 +17,20 @@ impl Default for Clint {
     }
 }
 
+impl Clint {
+    pub fn tick(&mut self) {
+        self.mtime = self.mtime.wrapping_add(1);
+    }
+
+    pub fn software_interrupt_pending(&self) -> bool {
+        self.msip & 1 != 0
+    }
+
+    pub fn timer_interrupt_pending(&self) -> bool {
+        self.mtime >= self.mtimecmp
+    }
+}
+
 impl Device for Clint {
     fn load_u32(&self, addr: u64, _alignment: Alignment) -> Result<u32, LoadError> {
         let val = match addr {

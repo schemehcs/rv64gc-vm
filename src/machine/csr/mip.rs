@@ -33,6 +33,11 @@ impl Mip {
         self.set_field(WRITEABLE_M_MODE, val);
     }
 
+    pub fn set_clint_pending(&mut self, msip: bool, mtip: bool) {
+        self.set_field(MSIP, u64::from(msip));
+        self.set_field(MTIP, u64::from(mtip));
+    }
+
     pub fn get_sip(&self) -> u64 {
         self.get_field(READABLE_S_MODE)
     }

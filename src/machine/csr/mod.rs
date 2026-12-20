@@ -17,13 +17,23 @@ use mstatus::Mstatus;
 
 const MEDELEG: Field = Field::from_raw(0xb1ff);
 const MIDELEG: Field = Field::from_raw(0x222);
-const CAUSE_MSB: u64 = 1 << 63;
+const INTERRUPT_BIT: u64 = 1 << 63;
 const M_VENDOR_ID: u64 = 0;
 const M_ARCH_ID: u64 = 0;
 const M_IMP_ID: u64 = 0;
 const M_HART_ID: u64 = 0;
 const COUNT: Field = Field::from_raw(0xffff_ffff);
 const PMP: Field = Field::from_raw(0x003f_ffff_ffff_ffff);
+
+const INTERRUPT_PRIORITIES: [u64; 7] = [
+    1 << 11, // MEI
+    1 << 3,  // MSI
+    1 << 7,  // MTI
+    1 << 9,  // SEI
+    1 << 1,  // SSI
+    1 << 5,  // STI
+    1 << 13, // LCOFI
+];
 
 #[derive(Debug, Error)]
 pub enum CsrError {
@@ -310,20 +320,101 @@ impl CsrFile {
     pub fn take_exception(&mut self, mode: Mode, pc: u64, except: Exception) -> (Mode, u64) {
         let (cause, tval) = except.context();
         if mode <= Mode::Supervisor && ((self.medeleg >> cause) & 1 == 1) {
-            let pc = self.take_s_exception(mode, pc, cause, tval);
-            (Mode::Supervisor, pc)
+            let target_pc = self.strap(true, mode, pc, cause, tval);
+            (Mode::Supervisor, target_pc)
         } else {
-            let pc = self.take_m_exception(mode, pc, cause, tval);
-            (Mode::Machine, pc)
+            let target_pc = self.mtrap(true, mode, pc, cause, tval);
+            (Mode::Machine, target_pc)
         }
     }
 
-    fn take_s_exception(&mut self, mode: Mode, pc: u64, cause: u64, tval: u64) -> u64 {
+    fn get_interrupt_cause(ready_bits: u64) -> u64 {
+        for priority_bits in INTERRUPT_PRIORITIES {
+            if ready_bits & priority_bits != 0 {
+                return priority_bits.trailing_zeros() as u64;
+            }
+        }
+        unreachable!("unexpected pending bits input")
+    }
+
+    pub fn check_interrupts(&mut self, mode: Mode, pc: u64) -> Option<(Mode, u64)> {
+        let mip = self.mip.get_mip();
+        let mie = self.mie.get_mie();
+        let pending = mip & mie;
+        if pending == 0 {
+            return None;
+        }
+        let m_ready = pending & !self.mideleg;
+        if m_ready != 0 && (mode < Mode::Machine || self.mstatus.is_mie_enabled()) {
+            let cause = Self::get_interrupt_cause(m_ready);
+            let target_pc = self.mtrap(false, mode, pc, cause, 0);
+            return Some((Mode::Machine, target_pc));
+        }
+        let s_ready = pending & self.mideleg;
+        if s_ready != 0
+            && (mode < Mode::Supervisor
+                || (mode == Mode::Supervisor && self.mstatus.is_sie_enabled()))
+        {
+            let cause = Self::get_interrupt_cause(s_ready);
+            let target_pc = self.strap(false, mode, pc, cause, 0);
+            return Some((Mode::Supervisor, target_pc));
+        }
+        None
+    }
+
+    pub fn set_clint_interrupts(&mut self, msip: bool, mtip: bool) {
+        self.mip.set_clint_pending(msip, mtip);
+    }
+
+    fn strap(&mut self, is_exception: bool, mode: Mode, pc: u64, cause: u64, tval: u64) -> u64 {
         self.set_sepc(pc);
-        self.scause = cause & !CAUSE_MSB;
         self.stval = tval;
-        self.mstatus.take_s_exception(mode);
-        self.stvec & !0x3
+        self.mstatus.strap(mode);
+        self.set_scause(is_exception, cause);
+        self.get_strap_target(is_exception, cause)
+    }
+
+    fn set_scause(&mut self, is_exception: bool, cause: u64) {
+        if is_exception {
+            self.scause = cause & !INTERRUPT_BIT;
+        } else {
+            self.scause = cause | INTERRUPT_BIT;
+        }
+    }
+
+    fn set_mcause(&mut self, is_exception: bool, cause: u64) {
+        if is_exception {
+            self.mcause = cause & !INTERRUPT_BIT;
+        } else {
+            self.mcause = cause | INTERRUPT_BIT;
+        }
+    }
+
+    fn get_strap_target(&self, is_exception: bool, cause: u64) -> u64 {
+        Self::get_trap_target(is_exception, cause, self.stvec)
+    }
+
+    fn get_mtrap_target(&self, is_exception: bool, cause: u64) -> u64 {
+        Self::get_trap_target(is_exception, cause, self.mtvec)
+    }
+
+    fn get_trap_target(is_exception: bool, cause: u64, tvec: u64) -> u64 {
+        let base = tvec & !0x3;
+        if is_exception {
+            return base;
+        }
+        let mode = tvec & 0x3;
+        if mode == 0 {
+            base
+        } else if mode == 1 {
+            let cause_code = cause & !INTERRUPT_BIT;
+            base + cause_code * 4
+        } else {
+            panic!(
+                "unexpected tvec mode:{}, indicates a xtvec setter bug in this emulator",
+                mode
+            )
+        }
     }
 
     pub fn sret(&mut self, mode: Mode) -> Result<(Mode, u64), CsrError> {
@@ -335,12 +426,12 @@ impl CsrFile {
         Ok((mode, pc))
     }
 
-    fn take_m_exception(&mut self, mode: Mode, pc: u64, cause: u64, tval: u64) -> u64 {
+    fn mtrap(&mut self, is_exception: bool, mode: Mode, pc: u64, cause: u64, tval: u64) -> u64 {
         self.set_mepc(pc);
-        self.mcause = cause & !CAUSE_MSB;
         self.mtval = tval;
-        self.mstatus.take_m_exception(mode);
-        self.mtvec & !0x3
+        self.mstatus.mtrap(mode);
+        self.set_mcause(is_exception, cause);
+        self.get_mtrap_target(is_exception, cause)
     }
 
     pub fn mret(&mut self, mode: Mode) -> Result<(Mode, u64), CsrError> {

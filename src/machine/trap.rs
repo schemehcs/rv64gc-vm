@@ -19,11 +19,11 @@ pub enum Exception {
     #[error("StoreAccessFault {0:x}")]
     StoreAccessFault(u64),
     #[error("EnvironmentCallFromUMode")]
-    EnvironmentCallFromUMode,
+    UserEcall,
     #[error("EnvironmentCallFromSMode")]
-    EnvironmentCallFromSMode,
+    SupervisorEcall,
     #[error("EnvironmentCallFromMMode")]
-    EnvironmentCallFromMMode,
+    MachineEcall,
     #[allow(dead_code)]
     #[error("InstructionPageFault {0:x}")]
     InstructionPageFault(u64),
@@ -47,9 +47,9 @@ impl Exception {
             LoadAccessFault(v) => (5, *v),
             StoreAddressMisaligned(v) => (6, *v),
             StoreAccessFault(v) => (7, *v),
-            EnvironmentCallFromUMode => (8, 0),
-            EnvironmentCallFromSMode => (9, 0),
-            EnvironmentCallFromMMode => (11, 0),
+            UserEcall => (8, 0),
+            SupervisorEcall => (9, 0),
+            MachineEcall => (11, 0),
             InstructionPageFault(v) => (12, *v),
             LoadPageFault(v) => (13, *v),
             StorePageFault(v) => (15, *v),

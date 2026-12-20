@@ -89,8 +89,9 @@ These ranges are also described in the example device tree.
   kernel or other second-stage payload at `FW_JUMP_ADDR`.
 - Virtual-memory translation and a TLB are not implemented. `SFENCE.VMA` is
   currently treated as a no-op, and `WFI` returns immediately.
-- The CLINT model does not advance `mtime` automatically or deliver timer and
-  software interrupts to the CPU.
+- The CLINT model advances `mtime` once per emulated instruction cycle and
+  delivers machine timer and software interrupts; it does not model a
+  real-time `mtime` frequency or external interrupts.
 - Instruction, CSR, privilege, and device coverage is incomplete. Passing the
   included tests does not imply ISA compliance.
 
