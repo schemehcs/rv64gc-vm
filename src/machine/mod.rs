@@ -2,13 +2,13 @@ mod arith;
 mod bus;
 mod csr;
 mod error;
+mod flag;
 mod fp_register;
 mod ir;
+mod mmu;
 mod mode;
 mod register;
 mod trap;
-mod mmu;
-mod flag;
 
 use arith::{Cmp, ShrType};
 use csr::{CsrError, CsrFile, CsrOp};
@@ -19,12 +19,14 @@ use mode::Mode;
 use register::RegisterFile;
 use softfloat_pure::{FPU, Float, RoundingMode, float32_t, float64_t};
 
-
 use crate::machine::{
-    bus::{Alignment, Bus, BusWidth, Device, LoadError, StoreError}, ir::regular::{
+    bus::{Alignment, Bus, BusWidth, Device, LoadError, StoreError},
+    ir::regular::{
         AmoOp, AtomIr, FpArithOp, FpCmpOp, FpCvtType, FpFusedOp, FpIr, FpMovType, FpRoundingMode,
         FpSgnjOp, FpWidth,
-    }, mmu::{Access, Mmu, MmuError}, trap::Exception::{self, IllegalInstruction},
+    },
+    mmu::{Access, Mmu, MmuError},
+    trap::Exception::{self, IllegalInstruction},
 };
 
 #[derive(Default)]
@@ -104,8 +106,7 @@ impl Machine {
     }
 
     fn step(&mut self) -> Result<u64, Exception> {
-        let ir_code = self
-            .load_ir_code(self.pc)?;
+        let ir_code = self.load_ir_code(self.pc)?;
         let ir = Self::parse_ir_code(&ir_code).map_err(Self::map_parse_ir_error)?;
         self.execute_ir(&ir)
             .map_err(|e| self.map_execute_ir_error(e, &ir_code))
@@ -582,7 +583,9 @@ impl Machine {
     }
 
     fn mmu_translate(&self, access: Access, vaddr: u64) -> Result<u64, ExecutionCond> {
-        self.mmu.translate(access, vaddr, self.mode, &self.bus, &self.csr).map_err(Self::map_mmu_error)
+        self.mmu
+            .translate(access, vaddr, self.mode, &self.bus, &self.csr)
+            .map_err(Self::map_mmu_error)
     }
 
     fn load_reserved(&mut self, width: IrWidth, rd: u8, rs1: u8) -> Result<(), ExecutionCond> {
@@ -1589,14 +1592,31 @@ impl Machine {
     }
 
     fn load_ir_code(&self, addr: u64) -> Result<IrCode, Exception> {
-        let addr = self.mmu.translate(Access::LoadInstruction, addr, self.mode, &self.bus, &self.csr)
+        let addr = self
+            .mmu
+            .translate(
+                Access::LoadInstruction,
+                addr,
+                self.mode,
+                &self.bus,
+                &self.csr,
+            )
             .map_err(|_| Exception::InstructionPageFault(addr))?;
-        let low_byte = self.bus.load_u8(addr, Alignment::Custom(2)).map_err(Self::map_load_ir_error)?;
+        let low_byte = self
+            .bus
+            .load_u8(addr, Alignment::Custom(2))
+            .map_err(Self::map_load_ir_error)?;
         if low_byte & 0b11 == 0b11 {
-            Ok(IrCode::Regular(self.bus.load_u32(addr, Alignment::None).map_err(Self::map_load_ir_error)?))
+            Ok(IrCode::Regular(
+                self.bus
+                    .load_u32(addr, Alignment::None)
+                    .map_err(Self::map_load_ir_error)?,
+            ))
         } else {
             Ok(IrCode::Compressed(
-                self.bus.load_u16(addr, Alignment::None).map_err(Self::map_load_ir_error)?
+                self.bus
+                    .load_u16(addr, Alignment::None)
+                    .map_err(Self::map_load_ir_error)?,
             ))
         }
     }
@@ -1610,7 +1630,7 @@ impl Machine {
             MmuError::Instruction { vaddr } => ExecutionCond::InstructionPageFault { vaddr },
             MmuError::Load { vaddr } => ExecutionCond::LoadPageFault { vaddr },
             MmuError::Store { vaddr } => ExecutionCond::LoadPageFault { vaddr },
-        }        
+        }
     }
 
     fn map_load_error(err: LoadError) -> ExecutionCond {

@@ -1,6 +1,12 @@
 use thiserror::Error;
 
-use crate::machine::{bus::{Alignment, Bus, Device}, csr::CsrFile, flag::Field, mmu::pte::Pte, mode::Mode};
+use crate::machine::{
+    bus::{Alignment, Bus, Device},
+    csr::CsrFile,
+    flag::Field,
+    mmu::pte::Pte,
+    mode::Mode,
+};
 pub mod pte;
 
 const OFFSET: Field = Field::new(12, 0);
@@ -12,18 +18,18 @@ const SATP_PPN: Field = Field::new(44, 0);
 #[derive(Debug, Error)]
 pub enum MmuError {
     #[error("InstructionPageFault {vaddr:x}")]
-    Instruction {vaddr: u64},
+    Instruction { vaddr: u64 },
     #[allow(dead_code)]
     #[error("LoadPageFault {vaddr:x}")]
-    Load {vaddr: u64},
+    Load { vaddr: u64 },
     #[allow(dead_code)]
     #[error("StorePageFault {vaddr:x}")]
-    Store {vaddr: u64},
+    Store { vaddr: u64 },
 }
 
 pub enum Satp {
     Bare,
-    Sv39 {ppn: u64},
+    Sv39 { ppn: u64 },
     Unsupported,
 }
 
@@ -35,7 +41,7 @@ impl From<u64> for Satp {
             8 => {
                 let ppn = SATP_PPN.get_pure(val) << 12;
                 Satp::Sv39 { ppn }
-            },
+            }
             _ => Satp::Unsupported,
         }
     }
@@ -58,7 +64,7 @@ impl Vaddr {
             let offset = OFFSET.get_pure(vaddr) as u16;
             let va = Vaddr {
                 vpn: [vpn0, vpn1, vpn2],
-                offset
+                offset,
             };
             Some(va)
         }
@@ -76,7 +82,14 @@ pub enum Access {
 pub struct Mmu;
 
 impl Mmu {
-    pub fn translate(&self, access: Access, vaddr: u64, mode: Mode, bus: &Bus, csr: &CsrFile) -> Result<u64, MmuError> {
+    pub fn translate(
+        &self,
+        access: Access,
+        vaddr: u64,
+        mode: Mode,
+        bus: &Bus,
+        csr: &CsrFile,
+    ) -> Result<u64, MmuError> {
         let satp = csr.satp;
         let satp_parsed = Satp::from(satp);
         match satp_parsed {
@@ -139,7 +152,15 @@ impl Mmu {
         }
     }
 
-    pub fn check_pte(access: Access, vaddr: u64, vaddr_s: &Vaddr, level: usize, mode: Mode, pte: &Pte, csr: &CsrFile) -> Result<u64, MmuError> {
+    pub fn check_pte(
+        access: Access,
+        vaddr: u64,
+        vaddr_s: &Vaddr,
+        level: usize,
+        mode: Mode,
+        pte: &Pte,
+        csr: &CsrFile,
+    ) -> Result<u64, MmuError> {
         let access_ok = match access {
             Access::LoadInstruction => pte.execute,
             Access::Load => pte.read || pte.execute && csr.mstatus.get_mxr(),
@@ -148,10 +169,12 @@ impl Mmu {
         if !access_ok {
             return Err(Self::get_err(access, vaddr));
         }
-        let mode_ok= match mode {
+        let mode_ok = match mode {
             Mode::User => pte.user,
-            Mode::Supervisor => 
-                !pte.user || (access == Access::Load || access == Access::Store) && csr.mstatus.get_sum(),
+            Mode::Supervisor => {
+                !pte.user
+                    || (access == Access::Load || access == Access::Store) && csr.mstatus.get_sum()
+            }
             Mode::Machine => true,
         };
         if !mode_ok {
@@ -176,5 +199,4 @@ impl Mmu {
             Access::Store => MmuError::Store { vaddr },
         }
     }
-
 }

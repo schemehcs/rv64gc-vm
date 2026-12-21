@@ -51,7 +51,7 @@ impl From<u64> for Pte {
             accessed,
             dirty,
             ppns,
-            ppn
+            ppn,
         }
     }
 }

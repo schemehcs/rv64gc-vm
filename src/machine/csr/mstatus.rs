@@ -1,5 +1,5 @@
-use crate::machine::mode::Mode;
 use crate::machine::flag::{Field, Flag};
+use crate::machine::mode::Mode;
 const MIE: Field = Field::new(1, 3);
 /// [M]Previous Interrupt Enable
 const MPIE: Field = Field::new(1, 7);

@@ -17,7 +17,7 @@ impl Field {
 
     pub const fn end_start(end: u8, start: u8) -> Self {
         let width = end - start + 1;
-        Self::new(width ,start)
+        Self::new(width, start)
     }
 
     #[inline]
@@ -26,13 +26,13 @@ impl Field {
     }
 
     #[inline]
-    pub const fn get_pure(&self, val: u64 ) -> u64 {
+    pub const fn get_pure(&self, val: u64) -> u64 {
         self.get(val) >> self.offset
     }
 
     #[inline]
     pub const fn get_bool(&self, val: u64) -> bool {
-        self.get(val) != 0 
+        self.get(val) != 0
     }
 
     #[inline]

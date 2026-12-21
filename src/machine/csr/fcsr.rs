@@ -1,6 +1,5 @@
 use crate::machine::flag::{Field, Flag};
 
-
 const FFLAGS: Field = Field::from_raw(0x1f);
 /*
 /// Inexact
