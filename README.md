@@ -93,3 +93,7 @@ These ranges are also described in the example device tree.
 
 ## Opensbi Snapshot
 <img width="638" height="964" alt="image" src="https://github.com/user-attachments/assets/a6282ba0-f174-4352-b6a0-3b11f0f19541" />
+
+## Linux Snapshot
+<img width="1049" height="1003" alt="image" src="https://github.com/user-attachments/assets/c5306aa6-e63b-4207-ae1d-9a0be4ab270e" />
+
