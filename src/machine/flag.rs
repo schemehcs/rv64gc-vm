@@ -10,33 +10,50 @@ impl Field {
         Field { mask, offset: 0 }
     }
 
-    pub const fn new(width: u64, offset: u8) -> Self {
+    pub const fn new(width: u8, offset: u8) -> Self {
         let mask: u64 = ((1 << width) - 1) << offset;
         Field { mask, offset }
     }
 
-    pub const fn get(&self, dest: u64) -> u64 {
-        self.mask & dest
+    pub const fn end_start(end: u8, start: u8) -> Self {
+        let width = end - start + 1;
+        Self::new(width ,start)
     }
 
-    pub const fn set(&self, dest: u64, val: u64) -> u64 {
-        let src_bits = (val << self.offset) & self.mask;
-        (dest & !self.mask) | src_bits
+    #[inline]
+    pub const fn get(&self, val: u64) -> u64 {
+        self.mask & val
     }
 
-    pub const fn clear(&self, dest: u64) -> u64 {
-        self.set(dest, 0)
+    #[inline]
+    pub const fn get_pure(&self, val: u64 ) -> u64 {
+        self.get(val) >> self.offset
     }
 
-    pub const fn check(&self, dest: u64, val: u64) -> bool {
-        let src_bits = (val << self.offset) & self.mask;
-        self.get(dest) == src_bits
+    #[inline]
+    pub const fn get_bool(&self, val: u64) -> bool {
+        self.get(val) != 0 
     }
 
-    pub const fn accrue(&self, dest: u64, val: u64) -> u64 {
-        let old_val = self.get(dest);
-        let new_val = old_val | val << self.offset;
-        self.set(dest, new_val)
+    #[inline]
+    pub const fn set(&self, val: u64, bits: u64) -> u64 {
+        (val & !self.mask) | (bits << self.offset) & self.mask
+    }
+
+    #[inline]
+    pub const fn clear(&self, val: u64) -> u64 {
+        self.set(val, 0)
+    }
+
+    #[inline]
+    pub const fn check(&self, val: u64, bits: u64) -> bool {
+        self.get(val) == (bits << self.offset) & self.mask
+    }
+
+    pub const fn accrue(&self, val: u64, bits: u64) -> u64 {
+        let old_val = self.get(val);
+        let new_val = old_val | bits << self.offset;
+        self.set(val, new_val)
     }
 
     pub const fn combine(lst: &[Field]) -> Field {

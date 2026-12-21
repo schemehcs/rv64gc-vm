@@ -1,8 +1,5 @@
-use crate::machine::{
-    csr::flag::{Field, Flag},
-    mode::Mode,
-};
-
+use crate::machine::mode::Mode;
+use crate::machine::flag::{Field, Flag};
 const MIE: Field = Field::new(1, 3);
 /// [M]Previous Interrupt Enable
 const MPIE: Field = Field::new(1, 7);
@@ -161,6 +158,14 @@ impl Mstatus {
             self.clear_field(MPRV);
         }
         prev_mode
+    }
+
+    pub fn get_mxr(&self) -> bool {
+        self.get_field(MXR) != 0
+    }
+
+    pub fn get_sum(&self) -> bool {
+        self.get_field(SUM) != 0
     }
 
     pub fn get_tsr(&self) -> u64 {

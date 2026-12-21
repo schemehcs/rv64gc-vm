@@ -20,4 +20,13 @@ pub enum ExecutionCond {
     FpError,
     #[error("mode error")]
     ModeError,
+    #[error("InstructionPageFault {vaddr:x}")]
+    InstructionPageFault {vaddr: u64},
+    #[allow(dead_code)]
+    #[error("LoadPageFault {vaddr:x}")]
+    LoadPageFault {vaddr: u64},
+    #[allow(dead_code)]
+    #[error("StorePageFault {vaddr:x}")]
+    StorePageFault {vaddr: u64},
+
 }

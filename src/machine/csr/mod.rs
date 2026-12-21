@@ -1,16 +1,14 @@
 mod fcsr;
-mod flag;
 mod mie;
 mod mip;
 mod mstatus;
-
+use crate::machine::flag::Field;
 use crate::machine::trap::Exception;
 
 use super::mode::Mode;
 use thiserror::Error;
 
 use fcsr::Fcsr;
-pub use flag::{Field, Flag};
 use mie::Mie;
 use mip::Mip;
 use mstatus::Mstatus;
@@ -76,7 +74,7 @@ pub struct CsrFile {
     mtval: u64,
     stval: u64,
     mip: Mip, // mip & sip
-    satp: u64,
+    pub satp: u64,
     scounteren: u64,
     mcounteren: u64,
     mcountinhibit: u64,

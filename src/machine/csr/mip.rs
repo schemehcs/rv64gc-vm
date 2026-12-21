@@ -1,5 +1,4 @@
-use crate::machine::csr::flag::{Field, Flag};
-
+use crate::machine::flag::{Field, Flag};
 const MEIP: Field = Field::new(1, 11);
 const SEIP: Field = Field::new(1, 9);
 const MTIP: Field = Field::new(1, 7);

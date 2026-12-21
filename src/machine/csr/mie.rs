@@ -1,5 +1,4 @@
-use super::{Field, Flag};
-
+use crate::machine::flag::{Field, Flag};
 const MEIE: Field = Field::new(1, 11);
 const MTIE: Field = Field::new(1, 7);
 const MSIE: Field = Field::new(1, 3);
