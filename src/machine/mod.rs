@@ -25,7 +25,7 @@ use crate::machine::{
         AmoOp, AtomIr, FpArithOp, FpCmpOp, FpCvtType, FpFusedOp, FpIr, FpMovType, FpRoundingMode,
         FpSgnjOp, FpWidth,
     },
-    mmu::{Access, Mmu, MmuError},
+    mmu::{Access, Mmu, MmuError, Translation},
     trap::Exception::{self, IllegalInstruction},
 };
 
@@ -468,42 +468,43 @@ impl Machine {
         }
     }
 
-    fn load_u8(&self, addr: u64, alignment: Alignment) -> Result<u8, ExecutionCond> {
-        let addr = self.mmu_translate(Access::Load, addr)?;
+    fn load_u8(&mut self, addr: u64, alignment: Alignment) -> Result<u8, ExecutionCond> {
+        let addr = self.mmu_translate(Access::Load, addr)?.address;
         self.bus
             .load_u8(addr, alignment)
             .map_err(Self::map_load_error)
     }
 
-    fn load_u16(&self, addr: u64, alignment: Alignment) -> Result<u16, ExecutionCond> {
-        let addr = self.mmu_translate(Access::Load, addr)?;
+    fn load_u16(&mut self, addr: u64, alignment: Alignment) -> Result<u16, ExecutionCond> {
+        let addr = self.mmu_translate(Access::Load, addr)?.address;
         self.bus
             .load_u16(addr, alignment)
             .map_err(Self::map_load_error)
     }
 
-    fn load_u32(&self, addr: u64, alignment: Alignment) -> Result<u32, ExecutionCond> {
-        let addr = self.mmu_translate(Access::Load, addr)?;
+    fn load_u32(&mut self, addr: u64, alignment: Alignment) -> Result<u32, ExecutionCond> {
+        let addr = self.mmu_translate(Access::Load, addr)?.address;
         self.bus
             .load_u32(addr, alignment)
             .map_err(Self::map_load_error)
     }
 
-    fn load_u64(&self, addr: u64, alignment: Alignment) -> Result<u64, ExecutionCond> {
-        let addr = self.mmu_translate(Access::Load, addr)?;
+    fn load_u64(&mut self, addr: u64, alignment: Alignment) -> Result<u64, ExecutionCond> {
+        let addr = self.mmu_translate(Access::Load, addr)?.address;
         self.bus
             .load_u64(addr, alignment)
             .map_err(Self::map_load_error)
     }
 
     fn store_u8(&mut self, addr: u64, val: u8, alignment: Alignment) -> Result<(), ExecutionCond> {
-        let addr = self.mmu_translate(Access::Store, addr)?;
-        if self.check_reservation_intersect(addr, 1) {
+        let translation = self.mmu_translate(Access::Store, addr)?;
+        if self.check_reservation_intersect(translation.address, 1) {
             self.clear_reservation();
         }
         self.bus
-            .store_u8(addr, val, alignment)
-            .map_err(Self::map_store_error)
+            .store_u8(translation.address, val, alignment)
+            .map_err(Self::map_store_error)?;
+        self.mark_store_committed(translation)
     }
 
     fn store_u16(
@@ -512,13 +513,14 @@ impl Machine {
         val: u16,
         alignment: Alignment,
     ) -> Result<(), ExecutionCond> {
-        let addr = self.mmu_translate(Access::Store, addr)?;
-        if self.check_reservation_intersect(addr, 2) {
+        let translation = self.mmu_translate(Access::Store, addr)?;
+        if self.check_reservation_intersect(translation.address, 2) {
             self.clear_reservation();
         }
         self.bus
-            .store_u16(addr, val, alignment)
-            .map_err(Self::map_store_error)
+            .store_u16(translation.address, val, alignment)
+            .map_err(Self::map_store_error)?;
+        self.mark_store_committed(translation)
     }
 
     fn store_u32(
@@ -527,13 +529,14 @@ impl Machine {
         val: u32,
         alignment: Alignment,
     ) -> Result<(), ExecutionCond> {
-        let addr = self.mmu_translate(Access::Store, addr)?;
-        if self.check_reservation_intersect(addr, 4) {
+        let translation = self.mmu_translate(Access::Store, addr)?;
+        if self.check_reservation_intersect(translation.address, 4) {
             self.clear_reservation();
         }
         self.bus
-            .store_u32(addr, val, alignment)
-            .map_err(Self::map_store_error)
+            .store_u32(translation.address, val, alignment)
+            .map_err(Self::map_store_error)?;
+        self.mark_store_committed(translation)
     }
 
     fn store_u64(
@@ -542,13 +545,14 @@ impl Machine {
         val: u64,
         alignment: Alignment,
     ) -> Result<(), ExecutionCond> {
-        let addr = self.mmu_translate(Access::Store, addr)?;
-        if self.check_reservation_intersect(addr, 8) {
+        let translation = self.mmu_translate(Access::Store, addr)?;
+        if self.check_reservation_intersect(translation.address, 8) {
             self.clear_reservation();
         }
         self.bus
-            .store_u64(addr, val, alignment)
-            .map_err(Self::map_store_error)
+            .store_u64(translation.address, val, alignment)
+            .map_err(Self::map_store_error)?;
+        self.mark_store_committed(translation)
     }
 
     fn load(
@@ -582,9 +586,15 @@ impl Machine {
         Ok(())
     }
 
-    fn mmu_translate(&self, access: Access, vaddr: u64) -> Result<u64, ExecutionCond> {
+    fn mmu_translate(&mut self, access: Access, vaddr: u64) -> Result<Translation, ExecutionCond> {
         self.mmu
-            .translate(access, vaddr, self.mode, &self.bus, &self.csr)
+            .translate(access, vaddr, self.mode, &mut self.bus, &self.csr)
+            .map_err(Self::map_mmu_error)
+    }
+
+    fn mark_store_committed(&mut self, translation: Translation) -> Result<(), ExecutionCond> {
+        self.mmu
+            .mark_store_committed(&mut self.bus, translation)
             .map_err(Self::map_mmu_error)
     }
 
@@ -1591,17 +1601,18 @@ impl Machine {
         Ok(pc)
     }
 
-    fn load_ir_code(&self, addr: u64) -> Result<IrCode, Exception> {
+    fn load_ir_code(&mut self, addr: u64) -> Result<IrCode, Exception> {
         let addr = self
             .mmu
             .translate(
                 Access::LoadInstruction,
                 addr,
                 self.mode,
-                &self.bus,
+                &mut self.bus,
                 &self.csr,
             )
             .map_err(|_| Exception::InstructionPageFault(addr))?;
+        let addr = addr.address;
         let low_byte = self
             .bus
             .load_u8(addr, Alignment::Custom(2))
@@ -1629,7 +1640,7 @@ impl Machine {
         match err {
             MmuError::Instruction { vaddr } => ExecutionCond::InstructionPageFault { vaddr },
             MmuError::Load { vaddr } => ExecutionCond::LoadPageFault { vaddr },
-            MmuError::Store { vaddr } => ExecutionCond::LoadPageFault { vaddr },
+            MmuError::Store { vaddr } => ExecutionCond::StorePageFault { vaddr },
         }
     }
 

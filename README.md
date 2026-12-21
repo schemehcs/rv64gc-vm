@@ -38,27 +38,19 @@ dtc -I dts -O dtb -o dts/emulator.dtb dts/emulator.dts
 
 ## Run
 
-The command-line runner accepts one **raw binary image**:
+The command-line runner loads OpenSBI, a raw Linux kernel `Image`, and a DTB at
+the addresses expected by the bundled `fw_jump` firmware:
 
 ```sh
-cargo run -- path/to/image.bin
+cargo run -- \
+  --opensbi opensbi/fw_jump.bin \
+  --image image/Image \
+  --dtb dts/emulator.dtb
 ```
 
-The runner loads that image at `0x80000000` and starts execution at the same
-address. It does not currently load ELF files, accept a configurable load or
-entry address, or load a second-stage image.
-
-If `opensbi/fw_jump.bin` is present, run it with:
-
-```sh
-just opensbi
-```
-
-The bundled OpenSBI image is configured with `FW_FDT_PATH`, so its device tree
-is embedded in the firmware; it does not need to be loaded separately or passed
-in `a1`. `FW_JUMP_ADDR` is the address OpenSBI transfers control to after its
-initialization, not the address where the OpenSBI image itself is loaded. The
-current example uses `0x80200000` for that handoff.
+OpenSBI is loaded at `0x80000000`, the kernel at `0x80200000`, and the DTB at
+`0x82200000`. OpenSBI's `FW_JUMP_ADDR` must be `0x80200000`; it passes the DTB
+address to the kernel in `a1`.
 
 For example, when building OpenSBI from its source checkout:
 
@@ -85,10 +77,14 @@ These ranges are also described in the example device tree.
 
 ## Limitations
 
-- The runner loads only one raw image at a fixed address. It cannot yet load a
-  kernel or other second-stage payload at `FW_JUMP_ADDR`.
-- Virtual-memory translation and a TLB are not implemented. `SFENCE.VMA` is
-  currently treated as a no-op, and `WFI` returns immediately.
+- The runner loads raw binaries at fixed addresses and does not parse ELF files
+  or accept configurable load/entry addresses.
+- The runner does not load an initrd or root filesystem; reaching userspace
+  requires a root filesystem embedded in the kernel or provided by a future
+  storage/initrd implementation.
+- Virtual-memory translation supports Sv39, Sv48, and Sv57 with hardware-managed
+  accessed/dirty PTE bits, but there is no TLB. `SFENCE.VMA` is currently
+  treated as a no-op, and `WFI` returns immediately.
 - The CLINT model advances `mtime` once per emulated instruction cycle and
   delivers machine timer and software interrupts; it does not model a
   real-time `mtime` frequency or external interrupts.

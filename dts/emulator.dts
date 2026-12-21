@@ -22,6 +22,7 @@
             status = "okay";
             compatible = "riscv";
             riscv,isa = "rv64imafdc";
+            riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "svadu";
             mmu-type = "riscv,sv39";
 
             cpu0_intc: interrupt-controller {

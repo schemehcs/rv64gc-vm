@@ -22,6 +22,7 @@ const M_IMP_ID: u64 = 0;
 const M_HART_ID: u64 = 0;
 const COUNT: Field = Field::from_raw(0xffff_ffff);
 const PMP: Field = Field::from_raw(0x003f_ffff_ffff_ffff);
+const MENV_CFG_ADUE: u64 = 1 << 61;
 
 const INTERRUPT_PRIORITIES: [u64; 7] = [
     1 << 11, // MEI
@@ -56,6 +57,28 @@ const MISA: u64 = 1 // A
 const READ_ONLY: Field = Field::new(2, 10);
 const READ_ONLY_VAL: u64 = 0b11 << 10;
 
+struct Menvcfg(u64);
+
+impl Default for Menvcfg {
+    fn default() -> Self {
+        Self(MENV_CFG_ADUE)
+    }
+}
+
+impl Menvcfg {
+    fn get(&self) -> u64 {
+        self.0
+    }
+
+    fn set(&mut self, val: u64) {
+        self.0 = val & MENV_CFG_ADUE;
+    }
+
+    fn adue_enabled(&self) -> bool {
+        self.0 & MENV_CFG_ADUE != 0
+    }
+}
+
 #[derive(Default)]
 pub struct CsrFile {
     pub fcsr: Fcsr,
@@ -81,6 +104,7 @@ pub struct CsrFile {
     pmpcfg0: u64,
     pmpcfg2: u64,
     pmpaddr: [u64; 16],
+    menvcfg: Menvcfg,
     mcycle: u64,
     minstret: u64,
     skip_mcycle: bool,
@@ -104,6 +128,10 @@ fn xtvec_val(old_val: u64, val: u64) -> u64 {
 }
 
 impl CsrFile {
+    pub fn adue_enabled(&self) -> bool {
+        self.menvcfg.adue_enabled()
+    }
+
     #[inline]
     fn check_writable(csr: u16) -> bool {
         READ_ONLY.check(csr as u64, READ_ONLY_VAL)
@@ -174,6 +202,7 @@ impl CsrFile {
             0x304 => self.mie.get_mie(),
             0x305 => self.mtvec,
             0x306 => self.mcounteren,
+            0x30a => self.menvcfg.get(),
             0x320 => self.mcountinhibit,
             0x340 => self.mscratch,
             0x341 => self.mepc,
@@ -268,6 +297,7 @@ impl CsrFile {
             0x303 => self.mideleg = MIDELEG.get(val),
             0x304 => self.mie.set_mie(val),
             0x306 => self.mcounteren = COUNT.get(val),
+            0x30a => self.menvcfg.set(val),
             0x305 => self.set_mtvec(val),
             0x320 => self.mcountinhibit = COUNT.get(val),
             0x340 => self.mscratch = val,
